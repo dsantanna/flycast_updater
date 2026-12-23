@@ -2,6 +2,16 @@
        FLYCAST UPDATER - CHANGELOG
 ========================================
 
+Versão 6.5.1 (Big Blue - DEV Updater Hotfix)
+
+----------------------------------------
+
+- **Correção Crítica na Branch DEV (`update_flycast.py`):** O motor de atualização agora lê dinamicamente a página oficial `flyinghead.github.io/flycast-builds/` para descobrir os buckets S3/R2 ativos e consulta a listagem XML usando o hash curto do commit, resolvendo definitivamente o erro *"Não foi possível localizar os arquivos para DEV"*.
+
+- **Diagnóstico Aprimorado de Rede:** Adicionados timeouts explícitos, fallback automático via `HEAD` e registro detalhado de códigos HTTP no `flycast_updater.log` para facilitar auditorias futuras.
+
+- **Compatibilidade de Build (Python 3.15):** Ajustes de empacotamento para garantir a coleta completa do módulo OpenCV (`cv2`) e dependências de vídeo no executável standalone.
+
 Versão 6.5 (Big Blue - Hotfix & Hardware UI Update)
 ----------------------------------------
 - **Vacina Anti-Crash Multi-Thread:** Implementado um sistema de fila segura (Safe Thread Queue) no núcleo do aplicativo para processamento assíncrono. Isso erradica definitivamente os congelamentos de interface (RuntimeError) ao baixar artes ou processar dados pesados em segundo plano.

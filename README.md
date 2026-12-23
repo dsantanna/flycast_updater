@@ -1,5 +1,24 @@
 🌀 Flycast Updater (v6.5 - Big Blue) - Windows
 
+🔥 DEV UPDATER HOTFIX & HARDWARE UI UPDATE (v6.5.1)
+A versão 6.5.1 traz uma correção crítica no motor de atualização da branch DEV, que agora detecta automaticamente os servidores S3/R2 ativos a partir do flycast-builds e localiza os pacotes de Windows de forma resiliente. Além disso, consolida a blindagem da interface com a Fila Segura de Threads (Anti-Crash), a nova Aba de Hardware dividida em sub-abas dedicadas e o Arsenal Offline de Controles.
+
+O Flycast Updater transcendeu completamente sua função original de atualizador. Hoje ele atua como a suíte definitiva de gerenciamento, integração em nuvem e interface gráfica avançada para elevar a sua experiência de emulação no Flycast (Sega Dreamcast / Naomi / Atomiswave) no Windows a um patamar profissional.
+
+🛠️ Novidades da Versão 6.5.1 (Hotfixes & Funcionalidades)
+
+Motor DEV Dinâmico (update_flycast.py): Descoberta automática dos buckets oficiais a partir do flyinghead.github.io/flycast-builds/ com listagem S3 XML e fallback inteligente, eliminando erros de localização das compilações diárias.
+
+Fila Segura de Threads (Anti-Crash): O núcleo da interface foi blindado. Processamentos pesados do Scraper em massa não causam mais o congelamento da interface (RuntimeError), garantindo renderizações suaves na grade de jogos.
+
+Aba de Hardware Redesenhada: A aba de Controles foi cirurgicamente fatiada em sub-abas dedicadas: "Config de Controles", "Mapear Controles" e "Ferramentas de Hardware", proporcionando um fluxo de setup profissional.
+
+Arsenal Offline de Controles & Radar 8BitDo: Injete mapas perfeitos de joystick (PS4/PS5, Xbox, Switch, 8BitDo) com 1 clique, armazenados localmente para funcionar 100% sem internet, além de contar com o radar de firmware da 8BitDo.
+
+Smart Playlists (Categorias Táticas): Controle total do seu acervo. Cruze dados oficiais extraídos do DC-gamedb.xml para filtrar instantaneamente a grade de jogos por Produtora (SEGA, Capcom, SNK), Gêneros ou pelo seu desempenho de platinas no RetroAchievements.
+
+Caçador de Artes Massivo (Scraper): Ferramenta multithread injetada na interface que se conecta aos servidores na nuvem do Libretro para baixar automaticamente Boxarts, Logos de título e Snaps faltantes em lote.
+
 🔥 THE ULTIMATE LIBRARY & SCRAPER UPDATE (v6.4.1)
 A versão 6.5 eleva a organização, estética e estabilidade da sua coleção no Big Blue ao nível máximo! A introdução das Smart Playlists (Filtros Táticos) permite um refinamento dinâmico da biblioteca por Produtora, Gênero e Status do RetroAchievements. Aliado a isso, o novo Scraper Massivo em Nuvem varre todo o seu HD e faz o download automático de Capas, Logos e Snaps em lote utilizando o CDN oficial, poupando horas de trabalho manual. Nesta versão de hotfix (6.4.1), blindamos o motor principal com uma Fila de Threads segura (anti-crash) e redesenhamos completamente o Módulo de Hardware para separar o setup dos seus controles de forma cirúrgica.
 

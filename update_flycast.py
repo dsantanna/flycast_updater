@@ -15,6 +15,9 @@ import subprocess
 import shutil         
 import tempfile       
 import datetime       
+import re
+import urllib.parse
+import xml.etree.ElementTree as ET
 
 try:
     import cloud_saves
@@ -142,29 +145,188 @@ def get_stable_release():
             return asset["browser_download_url"], remote_version
     return None, None
 
+def _descobrir_buckets_oficiais():
+    """Lê a página oficial flycast-builds para detectar os buckets S3/R2 ativos."""
+    buckets = []
+    headers = {'User-Agent': 'Mozilla/5.0'}
+    base_page = "https://flyinghead.github.io/flycast-builds/"
+    try:
+        req = urllib.request.Request(base_page, headers=headers)
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            html = resp.read().decode('utf-8', errors='ignore')
+
+        textos = [html]
+        scripts = re.findall(r'<script[^>]+src=["\']([^"\']+)["\']', html, re.IGNORECASE)
+        for src in scripts:
+            if src.startswith(("http://", "https://")) and "flyinghead.github.io" not in src:
+                continue
+            js_url = urllib.parse.urljoin(base_page, src)
+            try:
+                req_js = urllib.request.Request(js_url, headers=headers)
+                with urllib.request.urlopen(req_js, timeout=6) as resp_js:
+                    textos.append(resp_js.read().decode('utf-8', errors='ignore'))
+            except Exception:
+                pass
+
+        for texto in textos:
+            encontrados = re.findall(
+                r'https://[a-zA-Z0-9._-]*(?:flycast|s3|r2|storage|builds)[a-zA-Z0-9._-]*(?:/[a-zA-Z0-9._-]+)?',
+                texto
+            )
+            for u in encontrados:
+                u_limpa = u.rstrip('/')
+                if "github.io" in u_limpa or "github.com" in u_limpa:
+                    continue
+                parsed = urllib.parse.urlparse(u_limpa)
+                raiz = f"{parsed.scheme}://{parsed.netloc}"
+                segs = [s for s in parsed.path.split('/') if s]
+                if segs and "flycast" in segs[0].lower() and "." not in segs[0]:
+                    candidato = f"{raiz}/{segs[0]}"
+                else:
+                    candidato = raiz
+                if candidato not in buckets:
+                    buckets.append(candidato)
+    except Exception as e:
+        print(f"[!] Aviso ao consultar flycast-builds: {e}")
+        log_event(f"Aviso ao consultar página flycast-builds: {e}")
+
+    for b in S3_BUCKETS:
+        b_limpo = b.rstrip('/')
+        if b_limpo not in buckets:
+            buckets.append(b_limpo)
+    return buckets
+
+
+def _listar_s3(bucket, prefix="", delimiter="", max_keys=50):
+    """Consulta a listagem XML padrão S3 (compatível com AWS, Scaleway e R2)."""
+    params = {"list-type": "2", "max-keys": str(max_keys)}
+    if prefix:
+        params["prefix"] = prefix
+    if delimiter:
+        params["delimiter"] = delimiter
+    url = f"{bucket}/?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        xml_data = resp.read()
+
+    root = ET.fromstring(xml_data)
+    keys = [el.text for el in root.iter() if el.tag.endswith('Key') and el.text]
+    prefixes = []
+    for cp in root.iter():
+        if cp.tag.endswith('CommonPrefixes'):
+            for child in cp:
+                if child.tag.endswith('Prefix') and child.text:
+                    prefixes.append(child.text)
+    return keys, prefixes
+
+
+def _escolher_zip_windows(keys):
+    """Filtra a lista de arquivos S3 e retorna o melhor pacote .zip de Windows 64-bit."""
+    candidatos = []
+    bloqueados = (
+        "debug", "pdb", "uwp", "xbox", "arm64", "arm32",
+        "linux", "macos", "osx", "android", "ios", "switch",
+        "flatpak", "appimage", "mingw"
+    )
+    for k in keys:
+        kl = k.lower()
+        if not kl.endswith(".zip"):
+            continue
+        if any(b in kl for b in bloqueados):
+            continue
+        if "win" in kl or kl.endswith("/flycast.zip") or kl == "flycast.zip":
+            prioridade = 0
+            if "dx9" in kl or "win32" in kl or ("x86" in kl and "x86_64" not in kl):
+                prioridade += 10
+            if "win64" in kl or "x64" in kl or "x86_64" in kl or kl.startswith("win/"):
+                prioridade -= 5
+            candidatos.append((prioridade, k))
+
+    if not candidatos:
+        return None
+    candidatos.sort(key=lambda x: x[0])
+    return candidatos[0][1]
+
+
 def get_dev_release():
     msg = "Buscando histórico de código da branch 'DEV'..."
     print(msg)
     log_event(msg)
-    api_url = "https://api.github.com/repos/flyinghead/flycast/commits?sha=dev&per_page=15"
+
+    api_url = "https://api.github.com/repos/flyinghead/flycast/commits?sha=dev&per_page=20"
     req = urllib.request.Request(api_url, headers={'User-Agent': 'Mozilla/5.0'})
     try:
-        with urllib.request.urlopen(req) as response:
+        with urllib.request.urlopen(req, timeout=10) as response:
             commits = json.loads(response.read().decode('utf-8'))
             commit_hashes = [commit["sha"] for commit in commits]
-    except Exception as e: 
+    except Exception as e:
+        print(f"[-] Erro ao consultar API do GitHub (DEV): {e}")
         log_event(f"Erro ao consultar API da Dev: {e}")
         return None, None
-    for commit in commit_hashes:
-        for bucket in S3_BUCKETS:
-            url = f"{bucket}/win/heads/dev-{commit}/flycast.zip"
-            try:
-                req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}, method='HEAD')
-                urllib.request.urlopen(req)
-                log_event(f"Pacote Dev localizado no commit: {commit[:10]}")
-                return url, commit
-            except (HTTPError, URLError):
-                continue
+
+    buckets = _descobrir_buckets_oficiais()
+    buckets_s3_ativos = []
+    buckets_fallback_head = []
+
+    # 1. Testa cada bucket uma única vez para mapear prefixos reais e descartar URLs mortas
+    for bucket in buckets:
+        try:
+            _, top_prefixes = _listar_s3(bucket, delimiter="/", max_keys=50)
+            buckets_s3_ativos.append((bucket, top_prefixes))
+        except HTTPError as e:
+            log_event(f"Bucket {bucket} recusou listagem S3 (HTTP {e.code}).")
+            if e.code == 403:
+                buckets_fallback_head.append(bucket)
+        except Exception as e:
+            log_event(f"Bucket {bucket} indisponível: {e}")
+
+    # 2. Busca via listagem S3 usando o hash curto (funciona com qualquer nome de .zip)
+    for bucket, top_prefixes in buckets_s3_ativos:
+        bases_busca = []
+        for p in top_prefixes:
+            pl = p.lower()
+            if "win" in pl:
+                bases_busca.append(f"{p}heads/dev-")
+                bases_busca.append(f"{p}dev-")
+            elif pl == "heads/":
+                bases_busca.append("heads/dev-")
+
+        for padrao in ("win/heads/dev-", "heads/dev-"):
+            if padrao not in bases_busca:
+                bases_busca.append(padrao)
+
+        for commit in commit_hashes:
+            short_sha = commit[:7]
+            for base in bases_busca:
+                try:
+                    keys, _ = _listar_s3(bucket, prefix=f"{base}{short_sha}", max_keys=30)
+                    melhor_key = _escolher_zip_windows(keys)
+                    if melhor_key:
+                        url = f"{bucket}/{urllib.parse.quote(melhor_key, safe='/')}"
+                        log_event(f"Pacote Dev localizado ({melhor_key}) no commit: {commit[:10]}")
+                        return url, commit
+                except Exception:
+                    continue
+
+    # 3. Fallback direto por HEAD caso algum bucket tenha desativado listagem XML (403)
+    for bucket in buckets_fallback_head:
+        for commit in commit_hashes:
+            candidatos_url = [
+                f"{bucket}/win/heads/dev-{commit}/flycast.zip",
+                f"{bucket}/win/heads/dev-{commit[:7]}/flycast.zip",
+                f"{bucket}/heads/dev-{commit}/flycast-win64.zip",
+                f"{bucket}/heads/dev-{commit[:7]}/flycast-win64.zip",
+            ]
+            for url in candidatos_url:
+                try:
+                    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}, method='HEAD')
+                    urllib.request.urlopen(req, timeout=4)
+                    log_event(f"Pacote Dev localizado via HEAD no commit: {commit[:10]}")
+                    return url, commit
+                except (HTTPError, URLError):
+                    continue
+
+    print("[-] Nenhum pacote Windows encontrado nos últimos 20 commits DEV.")
     return None, None
 
 def launch_emulator():
