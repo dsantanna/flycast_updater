@@ -1,14 +1,17 @@
-# 🌀 Flycast Updater 6.6 — Big Blue
+# 🌀 Flycast Updater 6.6.1 — Big Blue
 
 Gerenciador para o Flycast no Windows, com atualização do emulador, biblioteca de
 jogos, integração com RetroAchievements, configuração de controles e ferramentas
 de saves. Desenvolvido por **DaniboySan, Geminix e Link-GPT**.
 
-## Novidades da versão 6.6
+## Novidades da versão 6.6.1
+
+A versão 6.6.1 corrige o erro de referência de imagem ao trocar páginas ou zoom,
+mantendo as melhorias de desempenho introduzidas na versão 6.6.
 
 Esta versão concentra melhorias de desempenho da interface e correções no fluxo
 de atualização. Consulte o [changelog completo](changelog.txt) e o
-[guia de estudo com código e explicações](docs/desempenho-6.6.md).
+[guia de estudo com código e explicações](docs/desempenho-6.6.1.md).
 
 - **Busca com espera de 300 ms:** evita refazer a grade a cada tecla e retorna à
   primeira página dos resultados.
@@ -16,6 +19,8 @@ de atualização. Consulte o [changelog completo](changelog.txt) e o
   as pastas são percorridas. A lista fica em memória para buscas, filtros e zoom.
 - **Cards reutilizáveis:** os widgets da página e a paginação são reaproveitados;
   seus dados e comandos são atualizados para o jogo atual.
+  A limpeza das capas usa uma imagem transparente persistente para evitar erros
+  de referência Tcl durante a troca de página ou zoom.
 - **Capas e ícones em cache:** até 256 imagens redimensionadas, limitadas a 32 MiB
   de pixels retidos pelo cache. O consumo total da aplicação inclui outros objetos.
 - **Metadados em memória:** XML com índice por nome normalizado, cache de até oito
@@ -57,7 +62,7 @@ O ganho percebido varia com o tamanho do acervo, o disco e as imagens utilizadas
 3. Configure a pasta do Flycast e as pastas de jogos no assistente/interface.
 4. Para conquistas, configure seu usuário e Web API Key do RetroAchievements.
 
-A versão 6.6 descrita aqui corresponde ao código do repositório. A disponibilidade
+A versão 6.6.1 descrita aqui corresponde ao código do repositório. A disponibilidade
 no executável depende da compilação e publicação da release.
 
 ## Executar pelo código-fonte
@@ -98,7 +103,8 @@ Exemplo:
 
 ## Testes e compilação
 
-A suíte usa dados temporários e respostas de rede simuladas, sem abrir janelas:
+A suíte usa dados temporários e respostas de rede simuladas, sem exibir janelas.
+No Windows, inclui testes com capas reais em uma janela Tk oculta:
 
 ```powershell
 .\venv\Scripts\python.exe -B -m unittest discover -s tests -v

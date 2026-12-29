@@ -72,6 +72,7 @@ FAKE_CTK = SimpleNamespace(
     CTkFrame=Widget, CTkLabel=Widget, CTkButton=Widget,
     CTkScrollableFrame=Widget, CTkProgressBar=Widget,
     CTkFont=lambda **kwargs: kwargs,
+    CTkImage=lambda **kwargs: kwargs,
     BooleanVar=lambda **kwargs: SimpleNamespace(get=lambda: 0),
 )
 

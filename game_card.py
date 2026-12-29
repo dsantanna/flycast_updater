@@ -1,6 +1,7 @@
 """Card reutilizavel: os comandos consultam sempre os dados atuais do slot."""
 
 import customtkinter as ctk
+from PIL import Image
 
 
 class GameCard:
@@ -9,6 +10,12 @@ class GameCard:
         self.nome = ""
         self.arquivos = []
         self.db_info = None
+        # CTkLabel nao limpa a imagem Tcl ao receber image=None.
+        # Uma imagem transparente substitui a referencia antes do redimensionamento.
+        self._imagem_vazia = ctk.CTkImage(
+            light_image=Image.new("RGBA", (1, 1), (0, 0, 0, 0)),
+            size=(1, 1),
+        )
         self.frame = ctk.CTkFrame(parent, corner_radius=12, fg_color="#2b2b2b", cursor="hand2")
         self.frame.grid_propagate(False)
         self.capa = ctk.CTkLabel(self.frame, text="", fg_color="#1a1a1a", corner_radius=8, cursor="hand2")
@@ -42,7 +49,7 @@ class GameCard:
     def update(self, nome, arquivos, db_info, tamanho, largura, novo, favorito, has_pil):
         self.nome, self.arquivos, self.db_info = nome, arquivos, db_info
         self.frame.configure(width=largura, height=tamanho + 140)
-        self.capa.configure(image=None, text="⏳" if has_pil else "🎮", width=tamanho, height=tamanho, font=ctk.CTkFont(size=20))
+        self.capa.configure(image=self._imagem_vazia, text="⏳" if has_pil else "🎮", width=tamanho, height=tamanho, font=ctk.CTkFont(size=20))
         self.titulo.configure(text=nome[:20] + "..." if len(nome) > 20 else nome)
         self.tooltip.hide_tooltip()
         self.tooltip.update_text(nome if len(nome) > 20 else "")

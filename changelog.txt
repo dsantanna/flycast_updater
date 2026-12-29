@@ -2,6 +2,12 @@
        FLYCAST UPDATER - CHANGELOG
 ========================================
 
+Versão 6.6.1 (Big Blue - Correção de Paginação)
+----------------------------------------
+- **Correção da Paginação com Capas:** A limpeza de um card reutilizado passa a usar uma imagem transparente persistente, evitando referências Tcl inválidas e o erro `image "pyimage..." doesn't exist` ao mudar de página ou zoom. Adicionados testes com capas reais em uma janela Tk oculta.
+- **Versão do Executável:** Atualizada para 6.6.1, com metadados Windows em 6.6.1.0.
+- **Documentação:** README e guia de estudo atualizados para 6.6.1; o histórico da versão 6.6 foi preservado abaixo.
+
 Versão 6.6 (Big Blue - Desempenho e Correções)
 ----------------------------------------
 - **Falhas de Atualização:** Erros de localização do pacote, download ou extração retornam falha ao launcher, que exibe uma notificação de erro em vez de anunciar sucesso. A extração interrompe o fluxo antes de gravar a versão instalada.

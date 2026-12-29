@@ -1,4 +1,4 @@
-# Desempenho da interface: guia de estudo da versão 6.6
+# Desempenho da interface: guia de estudo da versão 6.6.1
 
 As melhorias abaixo reduzem processamento repetido. O resultado na
 interface depende do tamanho da biblioteca, do disco e da quantidade de imagens.
@@ -164,6 +164,25 @@ A geração da grade continua protegendo os callbacks de capas. Embora um widget
 seja reaproveitado para outro jogo, uma imagem da geração anterior não pode ser
 aplicada nele. Os ícones de favorito, pontuação, tooltip, selo de jogo novo e
 visibilidade conforme o zoom são atualizados em cada uso.
+
+### Correção de referências de imagem na paginação
+
+`CTkLabel.configure(image=None)` não limpa a imagem do label Tcl em algumas
+versões do CustomTkinter. A referência Python pode ser liberada enquanto o label
+continua apontando para `pyimage...`; o próximo redesenho falha com `TclError`.
+
+Cada card mantém uma imagem transparente de 1 × 1 pixel. Ao trocar de jogo, ela
+substitui a capa anterior pela API pública, antes de redimensionar o widget:
+
+```python
+self.capa.configure(image=self._imagem_vazia, text="⏳", width=tamanho, height=tamanho)
+```
+
+Isso preserva uma referência Tcl válida sem recriar o card. Os testes de regressão
+em `tests/test_card_images_tk.py` carregam capas reais e verificam trocas de página,
+zoom, ausência de capa e mudança de aparência em uma janela oculta. Esses testes
+rodam no Windows; em outros sistemas, podem ser ativados com `FLYCAST_TK_TESTS=1`
+quando houver um display Tk disponível.
 
 ## 7. Cache JSON e agrupamento da biblioteca
 
