@@ -5,6 +5,7 @@ import webbrowser
 
 # --- MÓDULOS LOCAIS  ---
 import about
+from ui_tasks import drain_ui_queue
 import tools
 import bigpicture 
 import radio_flycast
@@ -41,7 +42,7 @@ except ImportError: HAS_PYGAME = False
 
 # ==========================================
 # Flycast Updater - Launcher v6.3 (Big Blue)
-# Desenvolvido por DaniboySan & Geminix
+# Desenvolvido por DaniboySan, Geminix & Link-GPT
 # ==========================================
 
 THEMES = {
@@ -134,12 +135,8 @@ def iniciar_gui():
 
             # O Cão de Guarda: Processa tudo o que está na fila ordenadamente
             def processar_fila():
-                while not self.fila_interface.empty():
-                    ms, func, args = self.fila_interface.get()
-                    if func:
-                        self._after_original(ms, func, *args)
-                # Volta a verificar a fila a cada 50 milissegundos
-                self._after_original(50, processar_fila)
+                pendente = drain_ui_queue(self.fila_interface, self._after_original)
+                self._after_original(5 if pendente else 50, processar_fila)
 
             # Inicia a patrulha da fila
             processar_fila()
@@ -326,7 +323,7 @@ def iniciar_gui():
             
             self.frame_backup_status._tooltip = ToolTip(self.frame_backup_status, "Forçar Sincronização de Saves com a Nuvem agora")
             
-            self.lbl_rodape = ctk.CTkLabel(self, text="Desenvolvido por DaniboySan & Geminix", text_color="#1E90FF", cursor="hand2", font=ctk.CTkFont(size=11, underline=True))
+            self.lbl_rodape = ctk.CTkLabel(self, text="Desenvolvido por DaniboySan, Geminix & Link-GPT", text_color="#1E90FF", cursor="hand2", font=ctk.CTkFont(size=11, underline=True))
             self.lbl_rodape.pack(side="bottom", pady=(0, 5))
             self.lbl_rodape.bind("<Button-1>", lambda e: webbrowser.open(f"https://github.com/{REPO_UPDATER}"))
 
@@ -2367,7 +2364,16 @@ start "" "{nome_exe}"
                 # Agora, ao invés de abrir o emulador na marra, ele apenas escreve no log.
                 update_flycast.launch_emulator = lambda: self.log("✅ Rotina concluída. Auto-launch suprimido pela interface do Big Blue.")
                 
-                update_flycast.main()
+                resultado = update_flycast.main()
+                if resultado is False:
+                    self.after(
+                        0,
+                        self.mostrar_toast,
+                        "Falha na atualização",
+                        "Não foi possível concluir. Consulte o log para detalhes.",
+                        "error",
+                    )
+                    return
                 
                 if hasattr(self, 'limpar_backups_antigos'):
                     self.limpar_backups_antigos()

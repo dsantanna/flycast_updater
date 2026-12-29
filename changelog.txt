@@ -2,6 +2,32 @@
        FLYCAST UPDATER - CHANGELOG
 ========================================
 
+Versão 6.6 (Big Blue - Desempenho e Correções)
+----------------------------------------
+- **Falhas de Atualização:** Erros de localização do pacote, download ou extração retornam falha ao launcher, que exibe uma notificação de erro em vez de anunciar sucesso. A extração interrompe o fluxo antes de gravar a versão instalada.
+- **Limpeza do Pacote Temporário:** Falhas ao remover o ZIP são registradas no log sem interromper a conclusão da atualização.
+- **Verificação da Instalação:** A versão só é considerada atualizada quando o flycast.exe também está presente.
+- **Rollback:** Após restaurar o executável, o registro version.txt é invalidado para evitar uma comparação incorreta na próxima atualização.
+- **Busca de Jogos:** Adicionada espera de 300 ms após a última tecla, com retorno à primeira página dos resultados.
+- **Cache de ROMs:** A lista de arquivos é reutilizada nas buscas, filtros, paginação e zoom. O botão de escanear força uma nova leitura; mudanças nas pastas configuradas também renovam o cache.
+- **Varredura em Segundo Plano:** A leitura das pastas de ROMs ocorre fora da thread da interface. Pedidos de atualização são agrupados, resultados de pastas alteradas são descartados e avisos são apresentados na thread principal.
+- **Galeria de Conquistas:** Ícones ausentes são baixados na thread de carregamento, com reaproveitamento do cache local e proteção do desenho da galeria caso a janela tenha sido fechada.
+- **Atualização da Grade:** Tarefas de capas ainda pendentes são canceladas ao mudar a visualização; lotes e imagens da grade anterior deixam de atualizar os widgets.
+- **Filtros de Metadados:** Filtros por produtora ou gênero pulam a busca complementar e a tradução de sinopses. A janela de detalhes mantém o comportamento anterior.
+- **Cache de XML:** A estrutura XML de metadados é reutilizada em memória, com limite de quatro entradas e recarga quando o caminho, a data de modificação ou o tamanho do arquivo mudam, evitando leituras e interpretação repetidas nos filtros.
+- **Cache de Capas e Ícones:** Imagens redimensionadas são reutilizadas por caminho, tamanho e versão do arquivo, com descarte das menos usadas e limites de 256 entradas e 32 MiB de pixels no cache. A criação de objetos visuais permanece na thread principal.
+- **Índice de Metadados:** Nomes normalizados do XML são indexados uma vez por versão do arquivo. Consultas exatas usam o índice; correspondências aproximadas e nomes duplicados preservam a ordem do XML.
+- **Sincronização RA da Grade:** Apenas uma consulta automática é executada por vez, com reaproveitamento dos dados por 60 segundos e nova tentativa após 15 segundos em caso de falha. O cache distingue usuário, credenciais e instalação; o modo Hardcore reutiliza a mesma resposta. Escaneamento manual, fim de jogo e atualização da galeria invalidam os dados recentes.
+- **Preparação dos Ícones de Conquistas:** Abertura e redimensionamento dos ícones passam para a thread de carregamento. A galeria recebe imagens prontas, usa um símbolo genérico em falhas e mantém as referências visuais vinculadas à própria janela.
+- **Verificações de Desempenho:** Adicionada uma suíte automatizada sem janela e sem acesso à rede para cache de imagens, índice XML, sincronização RA e preparação dos ícones.
+- **Sinopses Assíncronas:** Big Picture e detalhes exibem o texto local antes da tradução, carregada em segundo plano com cache por texto/idioma e cancelamento de seleções antigas.
+- **Cards Reutilizáveis:** Cards e controles de paginação são reaproveitados entre buscas, páginas e zoom; seus comandos, tooltips, favoritos, pontuação e selos passam a refletir os dados atuais de cada slot.
+- **Cache JSON e Agrupamento:** Até oito arquivos JSON são reutilizados por assinatura do arquivo, com cópias independentes para os leitores. Agrupamento de discos e nomes ordenados são reconstruídos apenas quando a lista de ROMs ou os metadados mudam.
+- **Orçamento da Fila de Interface:** Cada rodada entrega até 40 tarefas ou usa até 8 ms para agendá-las, retomando o restante em uma rodada posterior.
+- **Galeria em Lotes:** A lista de conquistas é desenhada em grupos de cinco, com interrupção do carregamento visual quando a janela é fechada.
+- **Documentação 6.6:** README atualizado com instalação, recursos, testes e organização dos módulos; guia de estudo ampliado com o código e as explicações das otimizações.
+- **Versão e Créditos:** Versão atualizada para 6.6 (6.6.0.0 nos metadados do Windows) e Link-GPT adicionado aos créditos de desenvolvimento junto de DaniboySan e Geminix.
+
 Versão 6.5.1 (Big Blue - DEV Updater Hotfix)
 
 ----------------------------------------

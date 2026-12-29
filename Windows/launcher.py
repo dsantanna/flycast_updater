@@ -5,7 +5,7 @@ import subprocess
 
 # ==========================================
 # Flycast Updater - Launcher v1.1
-# Desenvolvido por DaniboySan & Geminix
+# Desenvolvido por DaniboySan, Geminix & Link-GPT
 # ==========================================
 
 VERSION = "1.1"

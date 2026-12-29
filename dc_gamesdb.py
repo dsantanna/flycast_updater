@@ -5,8 +5,55 @@ import xml.etree.ElementTree as ET
 import re
 import urllib.request
 import urllib.parse
+from functools import lru_cache
+from data_cache import json_files
 
-def traduzir_texto(texto, idioma_destino="pt"):
+
+@lru_cache(maxsize=4)
+def _carregar_xml_cache(caminho, modificacao_ns, tamanho):
+    root = ET.parse(caminho).getroot()
+    indice = {}
+    nomes = []
+    for posicao, game in enumerate(root.findall('game')):
+        nome = simplificar(game.get('name', ''))
+        indice.setdefault(nome, (posicao, game))
+        nomes.append((nome, game))
+    return root, indice, tuple(nomes)
+
+
+def _dados_xml(caminho):
+    caminho = os.path.normcase(os.path.realpath(caminho))
+    info = os.stat(caminho)
+
+    return _carregar_xml_cache(
+        caminho,
+        info.st_mtime_ns,
+        info.st_size,
+    )
+
+
+def carregar_xml(caminho):
+    return _dados_xml(caminho)[0]
+
+
+def localizar_jogo_xml(caminho, nome_jogo, nome_rom):
+    _, indice, nomes = _dados_xml(caminho)
+    candidatos = []
+    if nome_jogo in indice:
+        candidatos.append(indice[nome_jogo])
+    if nome_rom and nome_rom in indice:
+        candidatos.append(indice[nome_rom])
+    if candidatos:
+        # A consulta anterior escolhia o primeiro jogo na ordem do XML.
+        return min(candidatos, key=lambda item: item[0])[1]
+
+    for nome, game in nomes:
+        if (len(nome_jogo) > 3 and (nome_jogo in nome or nome in nome_jogo)) or \
+           (nome_rom and len(nome_rom) > 3 and (nome_rom in nome or nome in nome_rom)):
+            return game
+    return None
+
+def traduzir_texto(texto, idioma_destino="pt", cancelar=None):
     if not texto or len(texto) < 5: return texto
     
     # Extrai só a raiz do idioma (ex: 'pt-br' vira 'pt') para não dar erro na API
@@ -33,6 +80,8 @@ def traduzir_texto(texto, idioma_destino="pt"):
         
         # Dispara cada bloco silenciosamente e junta a tradução
         for pedaco in pedacos:
+            if cancelar is not None and cancelar.is_set():
+                return texto
             if not pedaco.strip(): continue
             url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={idioma_alvo}&dt=t&q={urllib.parse.quote(pedaco.strip())}"
             req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
@@ -61,7 +110,14 @@ def gerar_estrelas(nota_str):
     except:
         return ""
 
-def buscar_metadados(nome_jogo, rom_path, install_path, idioma_app="pt"):
+def buscar_metadados(
+    nome_jogo,
+    rom_path,
+    install_path,
+    idioma_app="pt",
+    incluir_sinopse=True,
+    traduzir_sinopse=True,
+):
     dados = {
         "score": "", "manufacturer": "", "dev": "", "rating": "", "player": "", "story": ""
     }
@@ -91,25 +147,7 @@ def buscar_metadados(nome_jogo, rom_path, install_path, idioma_app="pt"):
             
     if xml_encontrado:
         try:
-            tree = ET.parse(xml_encontrado)
-            root = tree.getroot()
-            match_node = None
-            
-            for game in root.findall('game'):
-                g_name = game.get('name', '')
-                s_gname = simplificar(g_name)
-                if s_jogo == s_gname or (s_rom and s_rom == s_gname):
-                    match_node = game
-                    break
-                    
-            if not match_node:
-                for game in root.findall('game'):
-                    g_name = game.get('name', '')
-                    s_gname = simplificar(g_name)
-                    if (len(s_jogo) > 3 and (s_jogo in s_gname or s_gname in s_jogo)) or \
-                       (s_rom and len(s_rom) > 3 and (s_rom in s_gname or s_gname in s_rom)):
-                        match_node = game
-                        break
+            match_node = localizar_jogo_xml(xml_encontrado, s_jogo, s_rom)
                         
             if match_node is not None:
                 n_score = match_node.find('score')
@@ -131,6 +169,9 @@ def buscar_metadados(nome_jogo, rom_path, install_path, idioma_app="pt"):
                 if n_story is not None and n_story.text: dados["story"] = n_story.text
         except: pass
 
+    if not incluir_sinopse:
+        return dados
+
     if not dados["story"]:
         db_paths = [
             os.path.join(install_path, "data", "flycast-gamedb.json"),
@@ -141,8 +182,7 @@ def buscar_metadados(nome_jogo, rom_path, install_path, idioma_app="pt"):
         for db_path in db_paths:
             if os.path.exists(db_path):
                 try:
-                    with open(db_path, "r", encoding="utf-8") as f:
-                        db_data = json.load(f)
+                    db_data = json_files.load(db_path, {})
                     lista_db = db_data if isinstance(db_data, list) else db_data.values()
                     for info in lista_db:
                         if isinstance(info, dict):
@@ -171,7 +211,7 @@ def buscar_metadados(nome_jogo, rom_path, install_path, idioma_app="pt"):
     else:
         # --- MÁGICA FINAL: TRADUZ PARA O IDIOMA ATUAL DA INTERFACE ---
         # Se a interface não estiver em inglês, ele aciona o tradutor mágico.
-        if idioma_app != "en":
+        if traduzir_sinopse and idioma_app != "en":
             dados["story"] = traduzir_texto(dados["story"], idioma_app)
             
     return dados

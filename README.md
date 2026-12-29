@@ -1,119 +1,143 @@
-🌀 Flycast Updater (v6.5 - Big Blue) - Windows
+# 🌀 Flycast Updater 6.6 — Big Blue
 
-🔥 DEV UPDATER HOTFIX & HARDWARE UI UPDATE (v6.5.1)
-A versão 6.5.1 traz uma correção crítica no motor de atualização da branch DEV, que agora detecta automaticamente os servidores S3/R2 ativos a partir do flycast-builds e localiza os pacotes de Windows de forma resiliente. Além disso, consolida a blindagem da interface com a Fila Segura de Threads (Anti-Crash), a nova Aba de Hardware dividida em sub-abas dedicadas e o Arsenal Offline de Controles.
+Gerenciador para o Flycast no Windows, com atualização do emulador, biblioteca de
+jogos, integração com RetroAchievements, configuração de controles e ferramentas
+de saves. Desenvolvido por **DaniboySan, Geminix e Link-GPT**.
 
-O Flycast Updater transcendeu completamente sua função original de atualizador. Hoje ele atua como a suíte definitiva de gerenciamento, integração em nuvem e interface gráfica avançada para elevar a sua experiência de emulação no Flycast (Sega Dreamcast / Naomi / Atomiswave) no Windows a um patamar profissional.
+## Novidades da versão 6.6
 
-🛠️ Novidades da Versão 6.5.1 (Hotfixes & Funcionalidades)
+Esta versão concentra melhorias de desempenho da interface e correções no fluxo
+de atualização. Consulte o [changelog completo](changelog.txt) e o
+[guia de estudo com código e explicações](docs/desempenho-6.6.md).
 
-Motor DEV Dinâmico (update_flycast.py): Descoberta automática dos buckets oficiais a partir do flyinghead.github.io/flycast-builds/ com listagem S3 XML e fallback inteligente, eliminando erros de localização das compilações diárias.
+- **Busca com espera de 300 ms:** evita refazer a grade a cada tecla e retorna à
+  primeira página dos resultados.
+- **Leitura de ROMs em segundo plano:** a interface mostra o carregamento enquanto
+  as pastas são percorridas. A lista fica em memória para buscas, filtros e zoom.
+- **Cards reutilizáveis:** os widgets da página e a paginação são reaproveitados;
+  seus dados e comandos são atualizados para o jogo atual.
+- **Capas e ícones em cache:** até 256 imagens redimensionadas, limitadas a 32 MiB
+  de pixels retidos pelo cache. O consumo total da aplicação inclui outros objetos.
+- **Metadados em memória:** XML com índice por nome normalizado, cache de até oito
+  arquivos JSON e reaproveitamento do agrupamento dos discos.
+- **Sinopses sem espera de rede na interface:** Big Picture e detalhes mostram o
+  texto local primeiro. A tradução chega em segundo plano, com cache por idioma
+  e proteção contra resultados de um jogo selecionado anteriormente.
+- **RetroAchievements com consultas controladas:** uma sincronização automática
+  da grade por vez; dados recentes são reaproveitados por 60 segundos, com nova
+  tentativa após 15 segundos em caso de falha.
+- **Galeria de conquistas em lotes:** ícones são preparados em segundo plano e os
+  widgets são desenhados em grupos de cinco, permitindo processar outros eventos.
+- **Fila da interface com limite por rodada:** entrega até 40 tarefas ou usa até
+  8 ms para agendá-las, mantendo o restante para a próxima rodada.
+- **Atualizações com diagnóstico de falha:** erros de pacote, download ou extração
+  não são anunciados como sucesso. O rollback invalida o registro de versão.
 
-Fila Segura de Threads (Anti-Crash): O núcleo da interface foi blindado. Processamentos pesados do Scraper em massa não causam mais o congelamento da interface (RuntimeError), garantindo renderizações suaves na grade de jogos.
+Os caches são locais e temporários. XML, JSON e imagens são recarregados quando
+seus arquivos mudam de caminho, data de modificação ou tamanho. Para detectar ROMs
+adicionadas ou removidas externamente, use o botão de escanear a biblioteca.
+O ganho percebido varia com o tamanho do acervo, o disco e as imagens utilizadas.
 
-Aba de Hardware Redesenhada: A aba de Controles foi cirurgicamente fatiada em sub-abas dedicadas: "Config de Controles", "Mapear Controles" e "Ferramentas de Hardware", proporcionando um fluxo de setup profissional.
+## Recursos
 
-Arsenal Offline de Controles & Radar 8BitDo: Injete mapas perfeitos de joystick (PS4/PS5, Xbox, Switch, 8BitDo) com 1 clique, armazenados localmente para funcionar 100% sem internet, além de contar com o radar de firmware da 8BitDo.
+- Atualização das branches estável e DEV do Flycast, com backup e rollback do executável.
+- Biblioteca com capas, agrupamento de discos, favoritos, filtros, busca e zoom.
+- Modo Big Picture com navegação por teclado e controle, capas e vídeos de apresentação.
+- RetroAchievements, progresso de conquistas, pontuação e notificações.
+- Configuração e mapeamento de controles, perfis locais e ferramentas de hardware.
+- Gerenciamento de VMU, saves, save states e configurações por jogo.
+- Sincronização de saves com pastas locais do Google Drive ou OneDrive.
+- Instalação de texturas, ferramentas CHD, netplay e integração com Discord/OBS.
+- Temas, idiomas, manuais, anotações por jogo e opções de áudio.
 
-Smart Playlists (Categorias Táticas): Controle total do seu acervo. Cruze dados oficiais extraídos do DC-gamedb.xml para filtrar instantaneamente a grade de jogos por Produtora (SEGA, Capcom, SNK), Gêneros ou pelo seu desempenho de platinas no RetroAchievements.
+## Usar o executável
 
-Caçador de Artes Massivo (Scraper): Ferramenta multithread injetada na interface que se conecta aos servidores na nuvem do Libretro para baixar automaticamente Boxarts, Logos de título e Snaps faltantes em lote.
+1. Abra a página de [Releases](https://github.com/dsantanna/flycast_updater/releases).
+2. Baixe o executável disponibilizado e execute-o no Windows.
+3. Configure a pasta do Flycast e as pastas de jogos no assistente/interface.
+4. Para conquistas, configure seu usuário e Web API Key do RetroAchievements.
 
-🔥 THE ULTIMATE LIBRARY & SCRAPER UPDATE (v6.4.1)
-A versão 6.5 eleva a organização, estética e estabilidade da sua coleção no Big Blue ao nível máximo! A introdução das Smart Playlists (Filtros Táticos) permite um refinamento dinâmico da biblioteca por Produtora, Gênero e Status do RetroAchievements. Aliado a isso, o novo Scraper Massivo em Nuvem varre todo o seu HD e faz o download automático de Capas, Logos e Snaps em lote utilizando o CDN oficial, poupando horas de trabalho manual. Nesta versão de hotfix (6.4.1), blindamos o motor principal com uma Fila de Threads segura (anti-crash) e redesenhamos completamente o Módulo de Hardware para separar o setup dos seus controles de forma cirúrgica.
+A versão 6.6 descrita aqui corresponde ao código do repositório. A disponibilidade
+no executável depende da compilação e publicação da release.
 
-O Flycast Updater transcendeu completamente sua função original de atualizador. Hoje ele atua como a suíte definitiva de gerenciamento, integração em nuvem e interface gráfica avançada para elevar a sua experiência de emulação no Flycast (Sega Dreamcast / Naomi / Atomiswave) no Windows a um patamar profissional.
+## Executar pelo código-fonte
 
-🛠️ Novidades da Versão 6.5 (Hotfixes & Funcionalidades)
+Use Python com Tkinter. O workflow de build do repositório utiliza Python 3.11.
+Na pasta do projeto, em PowerShell:
 
-Fila Segura de Threads (Anti-Crash): O núcleo da interface foi blindado. Processamentos pesados do Scraper em massa não causam mais o congelamento da interface (RuntimeError), garantindo renderizações suaves na grade de jogos.
+```powershell
+python -m venv venv
+.\venv\Scripts\python.exe -m pip install customtkinter pillow pygame-ce pypresence opencv-python-headless
+.\venv\Scripts\python.exe launcher.py
+```
 
-Aba de Hardware Redesenhada: A aba de Controles foi cirurgicamente fatiada em sub-abas dedicadas: "Configuração", "Mapeamento" e "Ferramentas", proporcionando um fluxo de setup profissional.
+`launcher.py` na raiz é a entrada principal. As pastas `Windows/` e `Linux/`
+contêm implementações separadas; as melhorias de interface descritas nesta versão
+estão nos módulos da raiz.
 
-Arsenal Offline de Controles: Volte a injetar mapas perfeitos de joystick (PS4, Xbox, Switch, 8BitDo) com 1 clique, armazenados localmente para funcionar 100% sem internet.
+## Linha de comando
 
-Smart Playlists (Categorias Táticas): Controle total do seu acervo. Cruze dados oficiais extraídos do DC-gamedb.xml para filtrar instantaneamente a grade de jogos por Produtora (SEGA, Capcom, SNK), Gêneros ou pelo seu desempenho de platinas no RetroAchievements.
+Os parâmetros abaixo também podem ser usados com o executável:
 
-Caçador de Artes Massivo (Scraper): Uma nova ferramenta multithread injetada na interface que se conecta aos servidores na nuvem do Libretro. Com um único clique, ele varre a sua pasta de ROMs e faz o download automático de Boxarts, Logos de título e Vídeos Snaps faltantes para todos os seus jogos de forma simultânea.
+| Parâmetro | Ação |
+| --- | --- |
+| `-nogui` | Executa o fluxo em modo texto. |
+| `-dev` | Seleciona a branch de desenvolvimento. |
+| `-master` | Seleciona a versão estável. |
+| `-rollback` | Restaura o backup do executável. |
+| `-backup` | Executa a rotina de backup em nuvem configurada. |
+| `-silent` | Executa o fluxo em segundo plano. |
+| `-reset` | Refaz a configuração inicial. |
+| `--help` | Mostra a ajuda disponível. |
 
-🎬 Funcionalidades Herdadas (Big Blue Core)
+Exemplo:
 
-Mapeador Visual de Controles: Configure o seu hardware como se estivesse em um console moderno. O assistente visual solicita os botões na tela em tempo real e gera automaticamente o arquivo de configuração (.cfg) nativo do Flycast.
+```powershell
+.\venv\Scripts\python.exe launcher.py -nogui -dev
+```
 
-Gerenciador de Texturas HD (Remasterizador): Uma área de "Dropzone" virtual interativa. Basta apontar o pacote .zip de texturas em alta resolução que o Big Blue faz a extração e a alocação de forma segura e em segundo plano.
+## Testes e compilação
 
-Escudo Anti-Crash (Big Picture): Novo sistema de tolerância a falhas. Se a sua unidade de armazenamento de ROMs estiver desconectada ou vazia, o sistema dialoga com você prevenindo o fechamento repentino e auxiliando no re-mapeamento.
+A suíte usa dados temporários e respostas de rede simuladas, sem abrir janelas:
 
-Nova Aba de Ferramentas (CHD Compressor): Comprima suas imagens pesadas .GDI ou .CUE para o formato ultraleve .CHD (ou reverta o processo) diretamente pela interface do aplicativo.
+```powershell
+.\venv\Scripts\python.exe -B -m unittest discover -s tests -v
+```
 
-Gerenciamento Portátil do CHDMAN: Instalação automática do utilitário chdman.exe na pasta interna /tools/, acompanhado de um painel de Semáforo Visual que indica o status de prontidão da ferramenta.
+Ela cobre cache de imagens e arquivos, índice XML, consultas RA, tradução em
+segundo plano, reaproveitamento de cards, fila de eventos e conquistas em lotes.
+Os testes verificam comportamento; não são um benchmark de FPS ou de RAM.
 
-Modo Big Picture (Interface de TV Fullscreen): Uma experiência cinematográfica imersiva em tela cheia que cobre a área de trabalho, permitindo navegação fluida por teclado e controle pelas capas dos jogos, com reprodução automática e dinâmica de Video Snaps (video_snaps.py).
+Para compilar usando a configuração existente:
 
-Galeria de Conquistas do RetroAchievements (Vitrine Gold): Tela interativa avançada de conquistas detalhadas por jogo, exibindo insígnias originais (com cache local e suporte a ícones de bloqueado/desbloqueado), barra de progresso global em tempo real e carimbo de data/hora dos troféus obtidos.
+```powershell
+.\venv\Scripts\python.exe -m pip install pyinstaller
+.\venv\Scripts\python.exe -m PyInstaller FlycastUpdater.spec
+```
 
-Overlay Animado de Troféus (PlayStation/Xbox Style): Rastreador assíncrono avançado que monitora as sessões de jogo e dispara um popup holográfico e sonorizado na tela sempre que você desbloqueia um troféu, com total suporte a múltiplos monitores.
+O resultado é gerado em `dist/FlycastUpdater.exe`. O repositório também contém
+um workflow de build Windows em `.github/workflows/`.
 
-Gestão Consolidada de Controles e VMU: Unificação total das abas de mapeamento e portas virtuais em um painel fluido com rolagem automática (Autofit), detecção dinâmica de dispositivos físicos (via devices.py) e seletor RGB de cor personalizado para a mira da pistola de luz.
+## Organização do código
 
-Sincronização de Saves Sob Demanda (One-Click Sync): Esqueça a espera pelo fechamento do emulador! Clique no status da Nuvem para forçar instantaneamente o backup de todo o seu progresso de VMU direto para o Google Drive ou OneDrive.
+| Arquivo | Responsabilidade |
+| --- | --- |
+| `launcher.py` | Janela principal e integração dos módulos. |
+| `update_flycast.py` | Download, extração, backup e rollback do Flycast. |
+| `game_launcher.py` | Biblioteca, filtros, carregamento e detalhes dos jogos. |
+| `game_card.py` | Widgets reutilizáveis dos cards. |
+| `image_cache.py` | Cache limitado de imagens PIL redimensionadas. |
+| `data_cache.py` | Cache JSON com invalidação e cópias para os leitores. |
+| `dc_gamesdb.py` | Metadados XML, índice e tradução de textos. |
+| `synopsis_loader.py` | Traduções assíncronas com cache e cancelamento. |
+| `ui_tasks.py` | Entrega limitada de tarefas ao loop da interface. |
+| `bigpicture.py` | Interface de navegação em tela cheia. |
 
-Rádio Ambiente Modular (radio_flycast.py) & Leitor ID3: Motor de áudio totalmente refatorado em módulo independente. O Mini-Player e o Big Picture extraem metadados ID3 reais (títulos das faixas MP3) direto dos arquivos de áudio, exibindo a faixa atual com dicas de ferramentas (Tooltip) e controle de volume em tempo real.
+## Créditos e arquivos de jogos
 
-Customização de Áudio (Sound Test): Guia embutido na interface e suporte à pastas dedicadas (/media/music e /media/sfx) para criar a própria identidade sonora do Frontend (efeitos .wav de navegação, start, save e erro).
+O Flycast Updater é um projeto independente. O núcleo de emulação pertence aos
+[desenvolvedores do Flycast](https://github.com/flyinghead/flycast).
 
-Apoio ao Projeto (Insert Coin): Área dedicada à filosofia do software livre com opção de doação via PIX para manter a resiliência dos servidores e o desenvolvimento do Big Blue sempre em alta velocidade.
-
-Gestor de Netplay & Rollback (GGPO): Aba de Multiplayer online integrada diretamente na interface principal e no Big Picture, permitindo gerenciar salas (Host) ou conectar a amigos (Join) com controle total de portas de rede.
-
-Enciclopédia de Metadados XML (DC-game.xml): Integração profunda com o banco de dados oficial de metadados do Dreamcast, exibindo avaliações estelares (★), produtoras oficiais (manufacturer), classificações indicativas e quantidade de jogadores.
-
-Suporte Expandido a Placas Arcade (Naomi, Naomi 2 & Atomiswave): Inclusão de seletores dedicados na aba de BIOS e Emu para gerenciar, compactar e instalar as BIOS de Arcade exigidas pelo Flycast.
-
-Temas Visuais Dinâmicos: Suporte à personalização cromática em tempo real para combinar com o seu estilo (Padrão DARK, Sonic The Hedgehog, Crazy Taxi, Shenmue e Marvel vs Capcom 2).
-
-Hall da Fama (Top 5) & Roleta de Jogos (🎲): Exibição dos 5 jogos mais jogados no Tooltip do Dashboard baseados no Playtime Tracker e ferramenta interativa de sorteio aleatório de títulos.
-
-A Platina da SEGA: O motor detecta o status de "Mastered" (100%) em um jogo e exibe uma recompensa visual exclusiva "🌀 PLATINA" em azul SEGA nos seus cards.
-
-Lançador de Jogos Rápido (Frontend): Aba que exibe sua biblioteca de jogos em um elegante design de capas (cards), permitindo iniciar a emulação com apenas um duplo clique.
-
-Galeria Visual de Save States: A janela de detalhes captura automaticamente as fotos tiradas pelo emulador e gera um mosaico dos seus saves com data, hora e peso em KB.
-
-Diário de Bordo: Roteirize seus vídeos, anote timestamps ou salve códigos num bloco de notas interno dedicado a cada jogo, salvando nativamente tudo na sua base de dados.
-
-Injeção de Perfis de Controle (Auto-Mapping): Configure o seu Joystick em um clique. Aba dedicada que injeta arquivos .cfg otimizados para controles do Xbox, PlayStation e 8BitDo direto no emulador.
-
-Modo Criador de Conteúdo / Streamer (OBS Ready): Gere widgets de chroma key dinâmicos com sua arte de capa, integre textos do Now Playing direto no OBS Studio e oculte pastas sensíveis com o novo motor Anti-Leak Holográfico.
-
-Clean Desktop (Auto-Ocultar): A interface some silenciosamente da Área de Trabalho ao carregar um jogo, retornando magicamente assim que a gameplay for encerrada.
-
-⚠️ Avisos Importantes (Disclaimer)
-
-Isenção de Autoria: O Flycast Updater não é de autoria dos criadores do emulador. Todos os créditos pertencem aos desenvolvedores oficiais do Flycast.
-
-Ausência de BIOS e ROMs: Nenhum arquivo de BIOS, firmware ou ROM/ISO é fornecido ou distribuído.
-
-Dependência Visual e Sonora: Para utilizar o Mini-Frontend com capas e rádio, são necessárias dependências como Pillow e pygame-ce embutidas no processo de build.
-
-🚀 Como Usar
-
-Acesse a aba Releases.
-
-Baixe o arquivo FlycastUpdater.exe.
-
-Execute-o e navegue pela Interface Gráfica.
-
-⚙️ Parâmetros de Linha de Comando (CLI)
-
--nogui : Executa em modo texto.
-
--dev / -master : Força a versão de desenvolvimento ou estável.
-
--rollback : Restaura o último backup funcional.
-
--silent : Executa em segundo plano.
-
--backup : Executa apenas o backup na nuvem.
-
--reset : Refaz a configuração inicial.
+Nenhuma BIOS, firmware ou ROM/ISO é fornecida pelo projeto. Cada usuário deve
+configurar seus próprios arquivos. As integrações de metadados, conquistas,
+capas e tradução dependem da disponibilidade dos serviços utilizados.

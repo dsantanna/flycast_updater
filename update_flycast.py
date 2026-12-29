@@ -2,7 +2,7 @@
 Flycast Auto-Updater Script - MOTOR
 ---------------------------
 Versão: 2.0 (Versão Gold Master)
-Autor: Daniel de Souza Sant'Anna & Geminix
+Autores: Daniel de Souza Sant'Anna, Geminix & Link-GPT
 """
 
 import os
@@ -380,6 +380,11 @@ def restaurar_backup():
             # Verifica se o flycast.exe está dentro do ZIP antes de extrair
             if "flycast.exe" in zip_ref.namelist():
                 zip_ref.extract("flycast.exe", INSTALL_DIR)
+
+                if os.path.exists(VERSION_FILE):
+                    os.remove(VERSION_FILE)
+                log_event("Registro de versão invalidado após rollback.")
+
                 print("[+] Rollback concluído! Versão do emulador restaurada.")
                 log_event("Rollback do flycast.exe executado com sucesso.")
             else:
@@ -429,7 +434,7 @@ def main():
     if not download_url:
         print(f"Erro: Não foi possível localizar os arquivos para {branch_choice.upper()}.")
         log_event(f"Erro Crítico: Download URL não localizada para {branch_choice.upper()}.")
-        return
+        return False
 
     print(f"Pacote localizado! (Commit: {remote_version[:10]})")
     local_version = ""
@@ -437,7 +442,10 @@ def main():
         with open(VERSION_FILE, "r") as f:
             local_version = f.read().strip()
 
-    if local_version == remote_version:
+    if (
+        local_version == remote_version
+        and os.path.isfile(os.path.join(INSTALL_DIR, "flycast.exe"))
+    ):
         print(f"O Flycast ({branch_choice.upper()}) já está atualizado!")
         log_event(f"Validação: A versão instalada ({local_version[:10]}) já é a mais recente.")
         if SHOULD_CREATE_SHORTCUT: create_desktop_shortcut(branch_choice, dest_script_path)
@@ -485,7 +493,7 @@ def main():
     except Exception as e:
         print(f"\nErro no download: {e}")
         log_event(f"Erro Crítico durante o download: {e}")
-        return
+        return False
 
     print("Extraindo arquivos e substituindo a versão antiga...")
     log_event("Iniciando rotina de extração de arquivos...")
@@ -497,8 +505,13 @@ def main():
     except Exception as e:
         print(f"Erro na extração: {e}")
         log_event(f"Erro Crítico durante a extração: {e}")
+        return False
     finally:
-        if os.path.exists(download_path): os.remove(download_path)
+        try:
+            if os.path.exists(download_path):
+                os.remove(download_path)
+        except OSError as e:
+            log_event(f"Aviso: Não foi possível remover o pacote temporário: {e}")
 
     with open(VERSION_FILE, "w") as f: f.write(remote_version)
     log_event("Arquivo version.txt atualizado.")

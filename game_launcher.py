@@ -7,6 +7,12 @@ import arcade_core
 import config_manager
 import scraper
 import concurrent.futures
+import queue
+from collections import OrderedDict
+from image_cache import ResizedImageCache
+from data_cache import json_files
+from synopsis_loader import SynopsisLoader
+from game_card import GameCard
 
 try:
     import pygame
@@ -63,10 +69,60 @@ class GameLibraryManager:
         self.jogos_por_pagina = 20
         self.tamanho_capa = self.app.config_atual.get("zoom_level", 150)
         self._timer_zoom = None  # Timer para o efeito "Debounce"
+        self._timer_busca = None
+        self._roms_cache = None
+        self._pastas_roms_cache = None
+        self._varredura_em_andamento = False
+        self._varredura_pendente = False
+        self._geracao_grade = 0
+        self._executor_imagens = None
+        self._cache_imagens = ResizedImageCache()
+        self._ra_sync_cache = OrderedDict()
+        self._ra_sync_em_andamento = False
+        self._ra_sync_solicitada = None
+        self._ra_cache_geracao = 0
+        self._sinopses = SynopsisLoader(self.app)
+        self._cards = []
+        self._paginacao = None
+        self._biblioteca_roms = None
+        self._biblioteca_chave = None
+        self._biblioteca_dados = None
+        self.app.bind("<Destroy>", self._ao_destruir_app, add="+")
         self.arcade_manager = arcade_core.ArcadeManager(self.app)
         # --- LIGANDO O MOTOR DE METADADOS ---
         self.auto_scraper = scraper.AutoScraper(self.app)
         self.garantir_arquivos_essenciais()
+
+    def _ao_destruir_app(self, event):
+        if event.widget is self.app:
+            self._sinopses.close()
+            if self._executor_imagens is not None:
+                self._executor_imagens.shutdown(wait=False, cancel_futures=True)
+
+    def solicitar_sinopse(self, janela, textbox, texto, idioma):
+        def atualizar(traducao):
+            if textbox.winfo_exists():
+                textbox.configure(state="normal")
+                textbox.delete("1.0", "end")
+                textbox.insert("1.0", traducao)
+                textbox.configure(state="disabled")
+        self._sinopses.request(janela, texto, idioma, atualizar)
+
+    def ler_json(self, caminho, padrao=None):
+        return json_files.load(caminho, padrao)
+
+    def _limpar_grade(self):
+        for card in self._cards:
+            card.tooltip.hide_tooltip()
+        preservados = {card.frame for card in self._cards}
+        if self._paginacao is not None:
+            preservados.add(self._paginacao)
+        for widget in self.app.frame_grid_games.winfo_children():
+            if widget in preservados:
+                widget.grid_remove()
+            else:
+                widget.destroy()
+        self.ra_labels = {}
 
     def carregar_listas_xml(self):
         install_path = self.app.entry_path.get()
@@ -178,7 +234,7 @@ class GameLibraryManager:
 
         self.app.entry_busca_jogos = ctk.CTkEntry(self.app.frame_linha_1, placeholder_text="🔍 Buscar jogo...", height=26, width=160)
         self.app.entry_busca_jogos.pack(side="left", padx=(5, 0))
-        self.app.entry_busca_jogos.bind("<KeyRelease>", lambda e: self.escanear_jogos())
+        self.app.entry_busca_jogos.bind("<KeyRelease>", self.agendar_busca)
 
         # ==========================================
         # LINHA 2: AÇÕES E FERRAMENTAS (BOTTOM ROW)
@@ -187,7 +243,7 @@ class GameLibraryManager:
         self.app.frame_linha_2.pack(fill="x", padx=10, pady=(5, 5))
 
         # 1. Ações Principais (Esquerda)
-        self.app.btn_scan_games = ctk.CTkButton(self.app.frame_linha_2, text=self.app._("btn_scan_games"), width=120, height=26, command=self.escanear_jogos)
+        self.app.btn_scan_games = ctk.CTkButton(self.app.frame_linha_2, text=self.app._("btn_scan_games"), width=120, height=26, command=lambda: self.escanear_jogos(forcar_varredura=True))
         self.app.btn_scan_games.pack(side="left", padx=(0, 10))
 
         self.app.btn_buscar_capas = ctk.CTkButton(self.app.frame_linha_2, text="🖼️ Buscar Capas", width=120, height=26, fg_color="#8B008B", hover_color="#5C005C", font=ctk.CTkFont(weight="bold"), command=self.forcar_sincronizacao_flycast)
@@ -320,77 +376,127 @@ class GameLibraryManager:
         btn_widget.configure(text="✔️ Salvo!", fg_color="#228B22")
         self.app.after(2000, lambda: btn_widget.configure(text="💾 Salvar Notas", fg_color="#1E90FF"))
 
+    def invalidar_cache_ra(self):
+        self._ra_sync_cache.clear()
+        self._ra_cache_geracao += 1
+
     def sincronizar_retroachievements(self, usuario, api_key, is_hardcore, install_path):
-        from launcher import VERSION
-        tag_modo = " (Hardcore)" if is_hardcore else ""
+        solicitacao = (usuario, api_key, is_hardcore, install_path)
+        self._ra_sync_solicitada = solicitacao
+        chave = (os.path.normcase(os.path.realpath(install_path)), usuario, api_key)
+        entrada = self._ra_sync_cache.get(chave)
+        if entrada is not None:
+            self._ra_sync_cache.move_to_end(chave)
+            prazo, dados = entrada
+            tag = " (Hardcore)" if is_hardcore else ""
+            self._desenhar_ra_labels(dados, is_hardcore, tag)
+            if time.monotonic() < prazo:
+                return
 
-        db_path = os.path.join(install_path, "RAlocal.db")
-        ra_db = {}
-        if os.path.exists(db_path):
-            try:
-                with open(db_path, "r", encoding="utf-8") as f: ra_db = json.load(f)
-            except Exception: pass
-
-        user_db = ra_db.setdefault(usuario, {})
-
-        if not usuario or not api_key:
-            self.app.log("⚠️ RA Sync: Web API Key não configurada. Lendo apenas cache local 'RAlocal.db'.")
-            self._desenhar_ra_labels(user_db, is_hardcore, tag_modo)
+        if self._ra_sync_em_andamento:
             return
 
-        self.app.log(f"🌐 RA Sync: Conectando à API Oficial do RetroAchievements para '{usuario}'...")
+        self._ra_sync_em_andamento = True
+        geracao = self._ra_cache_geracao
+        resultados = queue.Queue()
+
+        def executar():
+            try:
+                resultado = self._buscar_dados_retroachievements(*solicitacao)
+            except Exception as e:
+                resultado = ({}, [f"❌ RA Sync: {e}"], False)
+            resultados.put(resultado)
+
+        def concluir():
+            if not self.app.winfo_exists():
+                return
+            try:
+                dados, mensagens, sucesso = resultados.get_nowait()
+            except queue.Empty:
+                self.app.after(50, concluir)
+                return
+
+            self._ra_sync_em_andamento = False
+            atual = self._ra_sync_solicitada
+            if geracao != self._ra_cache_geracao:
+                self.sincronizar_retroachievements(*atual)
+                return
+
+            for mensagem in mensagens:
+                self.app.log(mensagem)
+            # Falhas usam um intervalo menor para permitir nova tentativa.
+            self._ra_sync_cache[chave] = (
+                time.monotonic() + (60 if sucesso else 15), dados,
+            )
+            self._ra_sync_cache.move_to_end(chave)
+            while len(self._ra_sync_cache) > 4:
+                self._ra_sync_cache.popitem(last=False)
+
+            if atual != solicitacao:
+                self.sincronizar_retroachievements(*atual)
+            else:
+                tag = " (Hardcore)" if is_hardcore else ""
+                self._desenhar_ra_labels(dados, is_hardcore, tag)
+
+        threading.Thread(target=executar, daemon=True).start()
+        self.app.after(50, concluir)
+
+    def _buscar_dados_retroachievements(self, usuario, api_key, is_hardcore, install_path):
+        from launcher import VERSION
+
+        mensagens = []
+        db_path = os.path.join(install_path, "RAlocal.db")
+
+        def ler_db():
+            try:
+                with open(db_path, "r", encoding="utf-8") as arquivo:
+                    return json.load(arquivo)
+            except (OSError, ValueError):
+                return {}
+
+        ra_db = ler_db()
+        user_db = ra_db.setdefault(usuario, {})
+        if not usuario or not api_key:
+            return user_db, mensagens, True
+
+        mensagens.append(f"🌐 RA Sync: Consultando dados de '{usuario}'...")
         try:
             url = f"https://retroachievements.org/API/API_GetUserRecentlyPlayedGames.php?z={urllib.parse.quote(usuario)}&y={api_key}&u={urllib.parse.quote(usuario)}&c=50"
             req = urllib.request.Request(url, headers={'User-Agent': f'FlycastUpdater/{VERSION}'})
             with urllib.request.urlopen(req, timeout=10) as response:
                 json_data = json.loads(response.read().decode('utf-8'))
-            
-            self.app.log(f"✔️ RA Sync: Dados recebidos com sucesso. Atualizando banco de dados completo...")
-            atualizou_algo = False
-            
+
+            alteracoes = {}
             for game in json_data:
                 title = game.get("Title", "")
-                if not title: continue
-                
                 total_ach = str(game.get("NumPossibleAchievements", "0"))
-                # 👇 VACINA ANTI-GHOST DATA 👇
-                # Ignora jogos que retornam da API com "0" conquistas. Sem lixo no banco de dados!
-                if total_ach == "0": continue
-                
-                achieved = str(game.get("NumAchieved", "0"))
-                achieved_hc = str(game.get("NumAchievedHardcore", "0"))
-                
-                score = str(game.get("ScoreAchieved", "0"))
-                score_hc = str(game.get("ScoreAchievedHardcore", "0"))
-                total_score = str(game.get("PossibleScore", "0"))
-
+                if not title or total_ach == "0":
+                    continue
                 novo_dado = {
-                    "achieved": achieved,
-                    "achieved_hc": achieved_hc,
+                    "achieved": str(game.get("NumAchieved", "0")),
+                    "achieved_hc": str(game.get("NumAchievedHardcore", "0")),
                     "total_achievements": total_ach,
-                    "score": score,
-                    "score_hc": score_hc,
-                    "total_score": total_score
+                    "score": str(game.get("ScoreAchieved", "0")),
+                    "score_hc": str(game.get("ScoreAchievedHardcore", "0")),
+                    "total_score": str(game.get("PossibleScore", "0")),
                 }
-                
                 if user_db.get(title) != novo_dado:
-                    user_db[title] = novo_dado
-                    atualizou_algo = True
-                    pts_exib = score_hc if is_hardcore else score
-                    self.app.log(f"🎯 RA Sync: Atualizado '{title}': {pts_exib}/{total_score} pts!")
+                    alteracoes[title] = novo_dado
 
-            if atualizou_algo:
-                with open(db_path, "w", encoding="utf-8") as f: json.dump(ra_db, f, indent=4)
-                self.app.log(f"💾 RA Sync: Banco local 'RAlocal.db' atualizado.")
+            if alteracoes:
+                # Rele a base antes de gravar para preservar outras secoes atualizadas.
+                ra_db = ler_db()
+                user_db = ra_db.setdefault(usuario, {})
+                user_db.update(alteracoes)
+                with open(db_path, "w", encoding="utf-8") as arquivo:
+                    json.dump(ra_db, arquivo, indent=4)
+                mensagens.append("💾 RA Sync: Cache local atualizado.")
             else:
-                self.app.log(f"⚡ RA Sync: Nenhuma alteração nas pontuações.")
-
-            self._desenhar_ra_labels(user_db, is_hardcore, tag_modo)
-
+                mensagens.append("⚡ RA Sync: Nenhuma alteração nas pontuações.")
+            return user_db, mensagens, True
         except Exception as e:
-            self.app.log(f"❌ RA Sync [Erro na API Oficial]: {e}")
-            self.app.log(f"♻️ RA Sync: Utilizando dados salvos no cache local 'RAlocal.db'...")
-            self._desenhar_ra_labels(user_db, is_hardcore, tag_modo)
+            mensagens.append(f"❌ RA Sync: Falha na consulta; usando dados locais ({e}).")
+            return user_db, mensagens, False
 
     def _desenhar_ra_labels(self, user_db, is_hardcore, tag_modo):
         for base_name, (lbl, nome_exib) in self.ra_labels.items():
@@ -411,8 +517,11 @@ class GameLibraryManager:
             else:
                 texto = f"🏆 Não Iniciado{tag_modo}"
                 cor = "gray"
-            try: self.app.after(0, lambda l=lbl, t=texto, c=cor: l.configure(text=t, text_color=c) if l.winfo_exists() else None)
-            except Exception: pass
+            try:
+                if lbl.winfo_exists():
+                    lbl.configure(text=texto, text_color=cor)
+            except Exception:
+                pass
 
     def buscar_empresa_ra(self, base_name, lbl_empresa, usuario, api_key, install_path):
         from launcher import VERSION
@@ -723,6 +832,7 @@ class GameLibraryManager:
                 if hasattr(self.app, 'widget_chroma') and self.app.widget_chroma.winfo_exists():
                     self.app.after(0, self.app.widget_chroma.destroy)
                         
+                self.app.after(0, self.invalidar_cache_ra)
                 self.app.after(0, self.escanear_jogos)
 
         threading.Thread(target=executar_processo, daemon=True).start()
@@ -743,7 +853,7 @@ class GameLibraryManager:
         rom_path = arquivos_jogo[0] if arquivos_jogo else ""
         rom_basename = os.path.splitext(os.path.basename(rom_path))[0] if rom_path else nome_jogo
         nome_limpo = re.sub(r'\(.*?\)|\[.*?\]', '', nome_jogo).strip()
-        meta = dc_gamesdb.buscar_metadados(nome_jogo, rom_path, install_path, getattr(self.app, 'lang', 'pt'))
+        meta = dc_gamesdb.buscar_metadados(nome_jogo, rom_path, install_path, getattr(self.app, 'lang', 'pt'), traduzir_sinopse=False)
 
         frame_header_top = ctk.CTkFrame(top, fg_color="transparent")
         frame_header_top.pack(fill="x", padx=20, pady=(20, 10))
@@ -831,11 +941,7 @@ class GameLibraryManager:
         lbl_stats_title = ctk.CTkLabel(frame_stats, text="RetroAchievements", font=ctk.CTkFont(size=10, weight="bold"), text_color="gray")
 
         db_ra_path = os.path.join(install_path, "RAlocal.db")
-        ra_db = {}
-        if os.path.exists(db_ra_path):
-            try:
-                with open(db_ra_path, "r", encoding="utf-8") as f: ra_db = json.load(f)
-            except Exception: pass
+        ra_db = self.ler_json(db_ra_path, {})
         
         user_db = ra_db.get(usuario, {})
         is_hardcore = getattr(self.app, "switch_hardcore", ctk.BooleanVar(value=False)).get() == 1
@@ -918,10 +1024,9 @@ class GameLibraryManager:
             db_path = os.path.join(install_path, "data", "metadata.json")
             if os.path.exists(db_path):
                 try:
-                    with open(db_path, "r", encoding="utf-8") as f:
-                        scraper_db = json.load(f)
-                        if rom_basename in scraper_db:
-                            sinopse_texto = scraper_db[rom_basename].get("sinopse", sinopse_texto)
+                    scraper_db = self.ler_json(db_path, {})
+                    if rom_basename in scraper_db:
+                        sinopse_texto = scraper_db[rom_basename].get("sinopse", sinopse_texto)
                 except: pass
         # ----------------------------------------
 
@@ -934,6 +1039,7 @@ class GameLibraryManager:
         txt_desc.pack(fill="x", padx=5, pady=(5, 10))
         txt_desc.insert("1.0", sinopse_texto)
         txt_desc.configure(state="disabled")
+        self.solicitar_sinopse(top, txt_desc, sinopse_texto, getattr(self.app, "lang", "pt"))
 
         manual_path_found = None
         custom_manual = self.app.config_atual.get("custom_manual_path", "")
@@ -1140,11 +1246,39 @@ class GameLibraryManager:
         btn_salvar = ctk.CTkButton(win, text="💾 Salvar Configurações", font=ctk.CTkFont(weight="bold"), height=35, fg_color="#8B008B", hover_color="#A52A2A", command=salvar)
         btn_salvar.pack(pady=15)
     
+    def _preparar_icones_conquistas(self, conquistas, pasta):
+        icones, avisos = {}, []
+        if not HAS_PIL:
+            return icones, avisos
+        for ach in conquistas:
+            badge = ach.get("BadgeName", "")
+            if not badge:
+                continue
+            nome = f"{badge}.png" if ach.get("DateEarned") is not None else f"{badge}_lock.png"
+            if nome in icones:
+                continue
+            try:
+                icones[nome] = self._cache_imagens.get(os.path.join(pasta, nome), (64, 64))
+            except FileNotFoundError:
+                pass
+            except Exception as e:
+                avisos.append(f"⚠️ Ícone indisponível {nome}: {e}")
+        return icones, avisos
+
     def exibir_janela_conquistas(self, nome_jogo):
         from launcher import VERSION
         usuario = self.app.entry_ra_user.get().strip()
         api_key = self.app.config_atual.get("ra_api_key", "").strip()
-        install_path = self.app.entry_path.get() 
+        install_path = self.app.entry_path.get()
+        switch_hardcore = getattr(self.app, "switch_hardcore", None)
+        is_hardcore = switch_hardcore is not None and switch_hardcore.get() == 1
+
+        tema_atual = self.app.config_atual.get("tema", "Padrão DARK")
+        try:
+            from launcher import THEMES
+            cor_primaria = THEMES.get(tema_atual, THEMES["Padrão DARK"])["primary"]
+        except ImportError:
+            cor_primaria = "#4169E1"
 
         if not usuario or not api_key:
             mb.showwarning("RetroAchievements", "Configure seu Usuário e Web API Key na aba Emulador para acessar a Galeria!", parent=self.app)
@@ -1154,10 +1288,15 @@ class GameLibraryManager:
         win_ra.title(f"🏆 Galeria de Conquistas: {nome_jogo}")
         win_ra.geometry("780x680")
         win_ra.attributes("-topmost", True)
-        win_ra.grab_set() 
+        win_ra.grab_set()
+        win_ra._imagens_conquistas = []
         
         lbl_status = ctk.CTkLabel(win_ra, text="⏳ Sincronizando com os servidores do RetroAchievements...", font=ctk.CTkFont(size=16))
         lbl_status.pack(expand=True)
+
+        def atualizar_status(texto):
+            if win_ra.winfo_exists():
+                lbl_status.configure(text=texto)
 
         def rotina_carregamento():
             import re
@@ -1194,7 +1333,7 @@ class GameLibraryManager:
                     except: pass
 
             if not game_id:
-                self.app.after(0, lambda: lbl_status.configure(text="❌ Jogo não localizado no banco de dados online do RetroAchievements."))
+                self.app.after(0, atualizar_status, "❌ Jogo não localizado no banco de dados online do RetroAchievements.")
                 return
 
             try:
@@ -1203,12 +1342,12 @@ class GameLibraryManager:
                 with urllib.request.urlopen(req, timeout=5) as response:
                     game_data = json.loads(response.read().decode('utf-8'))
             except Exception as e:
-                self.app.after(0, lambda: lbl_status.configure(text=f"❌ Erro de conexão ao baixar conquistas: {e}"))
+                self.app.after(0, atualizar_status, f"❌ Erro de conexão ao baixar conquistas: {e}")
                 return
 
             achievements = game_data.get("Achievements", {})
             if not achievements:
-                self.app.after(0, lambda: lbl_status.configure(text="⚠️ Este jogo ainda não possui conquistas cadastradas na plataforma."))
+                self.app.after(0, atualizar_status, "⚠️ Este jogo ainda não possui conquistas cadastradas na plataforma.")
                 return
 
             # 👇 A VACINA PURIFICADA: Atualiza o Banco de Dados com segurança no Background! 👇
@@ -1234,7 +1373,6 @@ class GameLibraryManager:
                 game_cache["total_achievements"] = str(trofeus_totais)
                 game_cache["total_score"] = str(pontos_totais)
                 
-                is_hardcore = getattr(self.app, "switch_hardcore", ctk.BooleanVar(value=False)).get() == 1
                 if is_hardcore:
                     game_cache["achieved_hc"] = str(trofeus_ganhos)
                     game_cache["score_hc"] = str(pontos_ganhos)
@@ -1245,26 +1383,64 @@ class GameLibraryManager:
                 user_db[titulo_api] = game_cache
                 with open(db_path, "w", encoding="utf-8") as f: json.dump(ra_db, f, indent=4)
                 
+                self.app.after(0, self.invalidar_cache_ra)
+
                 # Manda o comando para atualizar a UI estática de forma assíncrona
                 tag_modo = " (HC)" if is_hardcore else ""
                 self.app.after(0, lambda: self._desenhar_ra_labels(user_db, is_hardcore, tag_modo))
             except Exception as e:
-                self.app.log(f"⚠️ Aviso: Não foi possível atualizar o cache local de conquistas: {e}")
+                self.app.after(0, self.app.log, f"⚠️ Aviso: Não foi possível atualizar o cache local de conquistas: {e}")
             # 👆 FIM DA VACINA 👆
 
             lista_achs = list(achievements.values())
             lista_achs.sort(key=lambda x: int(x.get("DisplayOrder", 0)))
             
-            self.app.after(0, lbl_status.destroy)
-            
-            tema_atual = self.app.config_atual.get("tema", "Padrão DARK")
+            ach_dir = os.path.join(install_path, "data", "achievements")
+
             try:
-                from launcher import THEMES
-                cor_primaria = THEMES.get(tema_atual, THEMES["Padrão DARK"])["primary"]
-            except ImportError:
-                cor_primaria = "#4169E1"
+                os.makedirs(ach_dir, exist_ok=True)
+
+                for ach in lista_achs:
+                    badge = ach.get("BadgeName", "")
+                    if not badge:
+                        continue
+
+                    is_unlocked = ach.get("DateEarned") is not None
+                    badge_file = (
+                        f"{badge}.png"
+                        if is_unlocked
+                        else f"{badge}_lock.png"
+                    )
+                    badge_path = os.path.join(ach_dir, badge_file)
+
+                    if os.path.exists(badge_path):
+                        continue
+
+                    try:
+                        req_img = urllib.request.Request(
+                            f"https://media.retroachievements.org/Badge/{badge_file}",
+                            headers={"User-Agent": f"FlycastUpdater/{VERSION}"},
+                        )
+                        with urllib.request.urlopen(req_img, timeout=3) as response:
+                            dados = response.read()
+
+                        with open(badge_path, "wb") as arquivo:
+                            arquivo.write(dados)
+                    except Exception as e:
+                        self.app.after(0, self.app.log, f"⚠️ Falha ao carregar ícone {badge_file}: {e}")
+
+            except OSError as e:
+                self.app.after(0, self.app.log, f"⚠️ Falha ao acessar o cache de ícones: {e}")
             
+            icones, avisos = self._preparar_icones_conquistas(lista_achs, ach_dir)
+            for aviso in avisos:
+                self.app.after(0, self.app.log, aviso)
+
             def desenhar_ui():
+                if not win_ra.winfo_exists():
+                    return
+
+                lbl_status.destroy()
                 # Esta função voltou a ser puramente para renderizar botões e textos!
                 trofeus_totais = len(lista_achs)
                 trofeus_ganhos = 0
@@ -1294,64 +1470,65 @@ class GameLibraryManager:
                 scroll = ctk.CTkScrollableFrame(win_ra, fg_color="transparent")
                 scroll.pack(fill="both", expand=True, padx=5, pady=5)
                 
-                ach_dir = os.path.join(install_path, "data", "achievements")
-                os.makedirs(ach_dir, exist_ok=True)
-                
-                for ach in lista_achs:
-                    title = ach.get("Title", "Conquista")
-                    desc = ach.get("Description", "")
-                    pts = ach.get("Points", "0")
-                    badge = ach.get("BadgeName", "")
-                    date_earned = ach.get("DateEarned")
-                    
-                    is_unlocked = date_earned is not None
-                    
-                    frame_ach = ctk.CTkFrame(scroll, fg_color="#1a1a2e" if is_unlocked else "#2b2b2b", corner_radius=8)
-                    frame_ach.pack(fill="x", pady=5, padx=5)
-                    
-                    badge_file = f"{badge}.png" if is_unlocked else f"{badge}_lock.png"
-                    badge_path = os.path.join(ach_dir, badge_file)
-                    
-                    if not os.path.exists(badge_path):
-                        url_img = f"https://media.retroachievements.org/Badge/{badge_file}"
-                        try:
-                            req_img = urllib.request.Request(url_img, headers={'User-Agent': 'Mozilla/5.0'})
-                            with urllib.request.urlopen(req_img, timeout=3) as resp_img, open(badge_path, 'wb') as f_img:
-                                f_img.write(resp_img.read())
-                        except: pass
-                    
-                    if HAS_PIL and os.path.exists(badge_path):
-                        try:
-                            img = Image.open(badge_path).resize((64, 64), Image.Resampling.LANCZOS)
-                            ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(64, 64))
-                            self.img_refs.append(ctk_img)
+                estado = {"indice": 0}
+
+                def renderizar_conquistas():
+                    if not win_ra.winfo_exists():
+                        return
+                    limite = min(estado["indice"] + 5, len(lista_achs))
+                    for ach in lista_achs[estado["indice"]:limite]:
+                        title = ach.get("Title", "Conquista")
+                        desc = ach.get("Description", "")
+                        pts = ach.get("Points", "0")
+                        badge = ach.get("BadgeName", "")
+                        date_earned = ach.get("DateEarned")
+
+                        is_unlocked = date_earned is not None
+
+                        frame_ach = ctk.CTkFrame(scroll, fg_color="#1a1a2e" if is_unlocked else "#2b2b2b", corner_radius=8)
+                        frame_ach.pack(fill="x", pady=5, padx=5)
+
+                        badge_file = f"{badge}.png" if is_unlocked else f"{badge}_lock.png"
+                        img = icones.get(badge_file)
+                        ctk_img = None
+                        if img is not None:
+                            try:
+                                ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(64, 64))
+                            except Exception:
+                                pass
+                        if ctk_img is not None:
+                            win_ra._imagens_conquistas.append(ctk_img)
                             ctk.CTkLabel(frame_ach, image=ctk_img, text="").pack(side="left", padx=10, pady=10)
-                        except: pass
-                    else:
-                        lbl_img = ctk.CTkLabel(frame_ach, text="🏆", font=ctk.CTkFont(size=30))
-                        lbl_img.pack(side="left", padx=15, pady=10)
-                        
-                    frame_text = ctk.CTkFrame(frame_ach, fg_color="transparent")
-                    frame_text.pack(side="left", fill="both", expand=True, padx=10, pady=10)
-                    
-                    cor_titulo = cor_primaria if is_unlocked else "gray"
-                    lbl_t = ctk.CTkLabel(frame_text, text=title, font=ctk.CTkFont(size=16, weight="bold"), text_color=cor_titulo, anchor="w")
-                    lbl_t.pack(fill="x")
-                    
-                    lbl_d = ctk.CTkLabel(frame_text, text=desc, font=ctk.CTkFont(size=12), text_color="#AAAAAA", anchor="w", justify="left")
-                    lbl_d.pack(fill="x")
-                    
-                    lbl_p = ctk.CTkLabel(frame_text, text=f"💎 {pts} pts", font=ctk.CTkFont(size=12, weight="bold"), text_color="#FFD700" if is_unlocked else "#888888", anchor="w")
-                    lbl_p.pack(fill="x", pady=(5,0))
-                    
-                    if is_unlocked:
-                        data_formatada = date_earned[:10].split("-")
-                        data_bonita = f"{data_formatada[2]}/{data_formatada[1]}/{data_formatada[0]}"
-                        hora_bonita = date_earned[11:16]
-                        
-                        lbl_date = ctk.CTkLabel(frame_ach, text=f"✔️ {data_bonita} às {hora_bonita}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#00FF7F")
-                        lbl_date.pack(side="right", padx=15)
-                        
+                        else:
+                            lbl_img = ctk.CTkLabel(frame_ach, text="🏆", font=ctk.CTkFont(size=30))
+                            lbl_img.pack(side="left", padx=15, pady=10)
+
+                        frame_text = ctk.CTkFrame(frame_ach, fg_color="transparent")
+                        frame_text.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+
+                        cor_titulo = cor_primaria if is_unlocked else "gray"
+                        lbl_t = ctk.CTkLabel(frame_text, text=title, font=ctk.CTkFont(size=16, weight="bold"), text_color=cor_titulo, anchor="w")
+                        lbl_t.pack(fill="x")
+
+                        lbl_d = ctk.CTkLabel(frame_text, text=desc, font=ctk.CTkFont(size=12), text_color="#AAAAAA", anchor="w", justify="left")
+                        lbl_d.pack(fill="x")
+
+                        lbl_p = ctk.CTkLabel(frame_text, text=f"💎 {pts} pts", font=ctk.CTkFont(size=12, weight="bold"), text_color="#FFD700" if is_unlocked else "#888888", anchor="w")
+                        lbl_p.pack(fill="x", pady=(5,0))
+
+                        if is_unlocked:
+                            data_formatada = date_earned[:10].split("-")
+                            data_bonita = f"{data_formatada[2]}/{data_formatada[1]}/{data_formatada[0]}"
+                            hora_bonita = date_earned[11:16]
+
+                            lbl_date = ctk.CTkLabel(frame_ach, text=f"✔️ {data_bonita} às {hora_bonita}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#00FF7F")
+                            lbl_date.pack(side="right", padx=15)
+                    estado["indice"] = limite
+                    if limite < len(lista_achs):
+                        self.app.after(5, renderizar_conquistas)
+
+                renderizar_conquistas()
+
             self.app.after(0, desenhar_ui)
 
         threading.Thread(target=rotina_carregamento, daemon=True).start()
@@ -1706,6 +1883,16 @@ class GameLibraryManager:
         try: os.startfile(games_dir)
         except Exception: pass
         
+    def agendar_busca(self, event=None):
+        if self._timer_busca is not None:
+            self.app.after_cancel(self._timer_busca)
+        self._timer_busca = self.app.after(300, self.aplicar_busca)
+
+    def aplicar_busca(self):
+        self._timer_busca = None
+        self.pagina_atual = 0
+        self.escanear_jogos()
+
     def agendar_zoom(self, valor):
         """O Efeito Debounce: Aguarda o usuário parar de arrastar o fader para aplicar o Zoom."""
         if self._timer_zoom is not None:
@@ -1726,11 +1913,179 @@ class GameLibraryManager:
         self.pagina_atual += direcao
         self.escanear_jogos()
 
-    def escanear_jogos(self):
+    def obter_roms(self, forcar=False):
+        pastas = tuple(self.app.rom_paths_list)
+
+        if self._varredura_em_andamento:
+            self._varredura_pendente |= forcar
+            return None
+
+        if (
+            forcar
+            or self._roms_cache is None
+            or pastas != self._pastas_roms_cache
+        ):
+            self.iniciar_varredura(pastas)
+            return None
+
+        return self._roms_cache
+
+    def iniciar_varredura(self, pastas):
+        self._varredura_em_andamento = True
+        resultados = queue.Queue()
+
+        def executar():
+            erros = []
+            try:
+                jogos = self._varrer_roms(pastas, erros)
+                resultados.put((jogos, erros, None))
+            except Exception as e:
+                resultados.put((None, erros, str(e)))
+
+        def concluir():
+            if not self.app.winfo_exists():
+                return
+
+            try:
+                jogos, erros, falha = resultados.get_nowait()
+            except queue.Empty:
+                self.app.after(50, concluir)
+                return
+
+            self._varredura_em_andamento = False
+            pendente = self._varredura_pendente
+            self._varredura_pendente = False
+
+            for mensagem in erros:
+                self.app.log(mensagem)
+
+            if pastas != tuple(self.app.rom_paths_list) or pendente:
+                self.escanear_jogos(forcar_varredura=pendente)
+                return
+
+            if falha is not None:
+                self.app.log(f"❌ Falha na varredura de ROMs: {falha}")
+                self.app.mostrar_toast(
+                    "Falha na leitura",
+                    "Não foi possível carregar a biblioteca. Tente escanear novamente.",
+                    "error",
+                )
+                self._limpar_grade()
+                ctk.CTkLabel(
+                    self.app.frame_grid_games,
+                    text="Não foi possível carregar os jogos. Tente escanear novamente.",
+                    text_color="gray",
+                ).pack(pady=40)
+                return
+
+            self._roms_cache = jogos
+            self._pastas_roms_cache = pastas
+            self.escanear_jogos()
+
+        threading.Thread(target=executar, daemon=True).start()
+        self.app.after(50, concluir)
+
+    def _varrer_roms(self, pastas, erros):
+        extensoes_suportadas = ('.cdi', '.gdi', '.chd', '.cue', '.zip', '.7z')
+        jogos_fisicos = []
+        for path_atual in pastas:
+            if not os.path.exists(path_atual): continue
+            try:
+                # 1. O Raio-X: os.walk mergulha em todas as sub-pastas infinitamente!
+                for root, _, files in os.walk(path_atual):
+                    for f in files:
+                        ext = f.lower()
+                        if ext.endswith(extensoes_suportadas):
+                            f_lower = f.lower()
+
+                            # 2. Filtro Universal: Bloqueia BIOS e Chaves (gds, gdl) independente de ser .zip, .chd ou .dat
+                            arquivos_de_sistema = ['awbios.zip', 'naomi.zip', 'naomi2.zip', 'syssp.zip', 'hikaru.zip', 'flycast_backup.zip']
+                            if f_lower in arquivos_de_sistema or f_lower.startswith(('gds-', 'gdl-', 'gdv-')):
+                                continue
+
+                            caminho_arquivo = os.path.join(root, f)
+
+                            # 3. Zips de Arcade e ROMs pesadas têm verificação de tamanho mínimo.
+                            # Mas arquivos .GDI e .CUE são apenas blocos de texto minúsculos (KB), então ganham Passe VIP!
+                            if ext.endswith(('.gdi', '.cue')):
+                                jogos_fisicos.append((f, root))
+                            else:
+                                tamanho_minimo = 100 * 1024 if ext.endswith(('.zip', '.7z')) else 1024 * 1024
+                                if os.path.getsize(caminho_arquivo) > tamanho_minimo:
+                                    jogos_fisicos.append((f, root)) # O root aponta para a sub-pasta exata
+            except Exception as e:
+                erros.append(f"⚠️ Erro ao escanear sub-pastas: {e}")
+        return jogos_fisicos
+
+    def obter_biblioteca(self, install_path, jogos_fisicos):
+        db_path = os.path.join(install_path, "data", "boxart", "flycast-gamedb.json")
+        chave = (os.path.realpath(install_path), json_files.signature(db_path))
+        if self._biblioteca_roms is jogos_fisicos and self._biblioteca_chave == chave:
+            return self._biblioteca_dados
+
+        game_db = {}
+        dados = self.ler_json(db_path, [])
+        itens = dados.values() if isinstance(dados, dict) else dados if isinstance(dados, list) else []
+        for item in itens:
+            if isinstance(item, dict) and item.get("file_name"):
+                game_db[item["file_name"]] = {
+                    campo: item.get(campo, "")
+                    for campo in ("boxart_path", "name", "overview", "release_date")
+                }
+
+        jogos_agrupados = {}
+        padrao_disco = re.compile(r'(?i)\s*[\(\[-]?\s*disc\s*[0-9a-z]+\s*[\)\]]?')
+        for jogo, r_path in jogos_fisicos:
+            if hasattr(self, 'arcade_manager') and self.arcade_manager.is_arcade_rom(jogo):
+                info = self.arcade_manager.obter_info_rom(jogo)
+                chave_grupo = info["titulo"]
+            else:
+                db_info = game_db.get(jogo)
+                if db_info and db_info.get("name"):
+                    chave_grupo = db_info["name"]
+                else:
+                    nome_limpo = os.path.splitext(jogo)[0]
+                    chave_grupo = padrao_disco.sub('', nome_limpo).strip()
+
+            if chave_grupo not in jogos_agrupados: jogos_agrupados[chave_grupo] = []
+            jogos_agrupados[chave_grupo].append(os.path.join(r_path, jogo))
+
+        self._biblioteca_roms = jogos_fisicos
+        self._biblioteca_chave = chave
+        self._biblioteca_dados = (game_db, jogos_agrupados, tuple(sorted(jogos_agrupados)))
+        return self._biblioteca_dados
+
+    def escanear_jogos(self, forcar_varredura=False):
         import concurrent.futures
+
+        if forcar_varredura:
+            self.invalidar_cache_ra()
+
+        self._geracao_grade += 1
+        geracao = self._geracao_grade
+
+        if self._executor_imagens is not None:
+            self._executor_imagens.shutdown(
+                wait=False,
+                cancel_futures=True,
+            )
+            self._executor_imagens = None
         
-        for widget in self.app.frame_grid_games.winfo_children(): widget.destroy()
-        self.ra_labels = {} 
+        self._limpar_grade()
+
+        if not getattr(self.app, 'rom_paths_list', None):
+            lbl = ctk.CTkLabel(self.app.frame_grid_games, text=self.app._("msg_no_games", default="Nenhuma pasta configurada."), font=ctk.CTkFont(size=14, slant="italic"), text_color="gray")
+            lbl.pack(pady=40)
+            return
+
+        jogos_fisicos = self.obter_roms(forcar=forcar_varredura)
+        if jogos_fisicos is None:
+            ctk.CTkLabel(
+                self.app.frame_grid_games,
+                text="⏳ Carregando jogos…",
+                text_color="gray",
+            ).pack(pady=40)
+            return
         
         # --- RESGATE DE VARIÁVEIS NA THREAD PRINCIPAL ---
         usuario = getattr(self.app.entry_ra_user, 'get', lambda: "")().strip()
@@ -1770,11 +2125,7 @@ class GameLibraryManager:
         prod_alvo = filtro_prod.replace("🏢 ", "").lower() if filtro_prod != "🏢 Todas as Produtoras" else ""
 
         db_ra_path = os.path.join(install_path, "RAlocal.db")
-        ra_db = {}
-        if os.path.exists(db_ra_path):
-            try:
-                with open(db_ra_path, "r", encoding="utf-8") as f: ra_db = json.load(f)
-            except Exception: pass
+        ra_db = self.ler_json(db_ra_path, {})
         
         playtime_db = ra_db.setdefault("_Playtime_", {})
         playtime_antigo = self.app.config_atual.get("playtime", {})
@@ -1817,73 +2168,12 @@ class GameLibraryManager:
                 if hasattr(self.app.lbl_dash_tempo, '_tooltip'): self.app.lbl_dash_tempo._tooltip.update_text(texto_top5.strip())
                 else: self.app.lbl_dash_tempo._tooltip = ToolTip(self.app.lbl_dash_tempo, texto_top5.strip())
 
-        if not getattr(self.app, 'rom_paths_list', None):
-            lbl = ctk.CTkLabel(self.app.frame_grid_games, text=self.app._("msg_no_games", default="Nenhuma pasta configurada."), font=ctk.CTkFont(size=14, slant="italic"), text_color="gray")
-            lbl.pack(pady=40)
-            return
-
-        extensoes_suportadas = ('.cdi', '.gdi', '.chd', '.cue', '.zip', '.7z')
-        jogos_fisicos = []
-        for path_atual in self.app.rom_paths_list:
-            if not os.path.exists(path_atual): continue
-            try:
-                # 1. O Raio-X: os.walk mergulha em todas as sub-pastas infinitamente!
-                for root, _, files in os.walk(path_atual):
-                    for f in files:
-                        ext = f.lower()
-                        if ext.endswith(extensoes_suportadas):
-                            f_lower = f.lower()
-                            
-                            # 2. Filtro Universal: Bloqueia BIOS e Chaves (gds, gdl) independente de ser .zip, .chd ou .dat
-                            arquivos_de_sistema = ['awbios.zip', 'naomi.zip', 'naomi2.zip', 'syssp.zip', 'hikaru.zip', 'flycast_backup.zip']
-                            if f_lower in arquivos_de_sistema or f_lower.startswith(('gds-', 'gdl-', 'gdv-')):
-                                continue
-                            
-                            caminho_arquivo = os.path.join(root, f)
-                            
-                            # 3. Zips de Arcade e ROMs pesadas têm verificação de tamanho mínimo.
-                            # Mas arquivos .GDI e .CUE são apenas blocos de texto minúsculos (KB), então ganham Passe VIP!
-                            if ext.endswith(('.gdi', '.cue')):
-                                jogos_fisicos.append((f, root))
-                            else:
-                                tamanho_minimo = 100 * 1024 if ext.endswith(('.zip', '.7z')) else 1024 * 1024
-                                if os.path.getsize(caminho_arquivo) > tamanho_minimo: 
-                                    jogos_fisicos.append((f, root)) # O root aponta para a sub-pasta exata
-            except Exception as e: 
-                self.app.log(f"⚠️ Erro ao escanear sub-pastas: {e}")
-
         if not jogos_fisicos:
             lbl = ctk.CTkLabel(self.app.frame_grid_games, text=self.app._("msg_no_games", default="Nenhum jogo encontrado."), font=ctk.CTkFont(size=14, slant="italic"), text_color="gray")
             lbl.pack(pady=40)
             return
 
-        db_path = os.path.join(boxart_dir, "flycast-gamedb.json")
-        game_db = {}
-        if os.path.exists(db_path):
-            try:
-                with open(db_path, "r", encoding="utf-8") as f:
-                    for item in json.load(f):
-                        if item.get("file_name"):
-                            game_db[item["file_name"]] = {"boxart_path": item.get("boxart_path", ""), "name": item.get("name", ""), "overview": item.get("overview", ""), "release_date": item.get("release_date", "")}
-            except Exception: pass
-
-        jogos_agrupados = {}
-        padrao_disco = re.compile(r'(?i)\s*[\(\[-]?\s*disc\s*[0-9a-z]+\s*[\)\]]?')
-        for jogo, r_path in jogos_fisicos:
-            if hasattr(self, 'arcade_manager') and self.arcade_manager.is_arcade_rom(jogo):
-                info = self.arcade_manager.obter_info_rom(jogo)
-                chave_grupo = info["titulo"]
-            else:
-                db_info = game_db.get(jogo)
-                if db_info and db_info.get("name"):
-                    chave_grupo = db_info["name"]
-                else:
-                    nome_limpo = os.path.splitext(jogo)[0]
-                    chave_grupo = padrao_disco.sub('', nome_limpo).strip()
-                
-            if chave_grupo not in jogos_agrupados: jogos_agrupados[chave_grupo] = []
-            jogos_agrupados[chave_grupo].append(os.path.join(r_path, jogo))
-
+        game_db, jogos_agrupados, nomes_ordenados = self.obter_biblioteca(install_path, jogos_fisicos)
         self.jogos_agrupados_cache = jogos_agrupados
         
         screen_width = self.app.winfo_screenwidth()
@@ -1891,7 +2181,7 @@ class GameLibraryManager:
 
         # 1. Filtra os jogos que realmente vão aparecer na tela
         jogos_filtrados = []
-        for nome_exibicao in sorted(jogos_agrupados.keys()):
+        for nome_exibicao in nomes_ordenados:
             if filtro and filtro not in nome_exibicao.lower(): continue
             if getattr(self, "show_favorites_only", False) and nome_exibicao not in favs: continue
             
@@ -1907,7 +2197,13 @@ class GameLibraryManager:
                 
             # 👇 O MOTOR TÁTICO DE XML (PRODUTORA & GÊNERO) 👇
             if prod_alvo or gen_alvo:
-                meta = dc_gamesdb.buscar_metadados(nome_exibicao, arquivos_jogo[0], install_path, getattr(self.app, 'lang', 'pt'))
+                meta = dc_gamesdb.buscar_metadados(
+                    nome_exibicao,
+                    arquivos_jogo[0],
+                    install_path,
+                    getattr(self.app, "lang", "pt"),
+                    incluir_sinopse=False,
+                )
                 
                 if prod_alvo:
                     manuf = (meta.get("manufacturer") or "").lower()
@@ -1960,9 +2256,13 @@ class GameLibraryManager:
         max_cols = max(2, (screen_width - 100) // largura_card)
 
         executor_imagens = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+        self._executor_imagens = executor_imagens
         estado_render = {"row": 0, "col": 0, "index": 0}
 
         def renderizar_lote():
+            if geracao != self._geracao_grade:
+                return
+
             lote_tamanho = 5 
             limite = min(estado_render["index"] + lote_tamanho, len(jogos_da_pagina))
             
@@ -1982,42 +2282,18 @@ class GameLibraryManager:
                 except Exception:
                     is_novo = False
                 
-                # O Card agora tem altura e largura dinâmicas baseadas no Zoom!
-                altura_card = self.tamanho_capa + 140
-                card = ctk.CTkFrame(self.app.frame_grid_games, width=largura_card, height=altura_card, corner_radius=12, fg_color="#2b2b2b")
-                card.grid(row=estado_render["row"], column=estado_render["col"], padx=10, pady=10, sticky="n")
-                card.grid_propagate(False)
-
-                texto_loading = "⏳" if HAS_PIL else "🎮"
-                capa_lbl = ctk.CTkLabel(card, text=texto_loading, width=self.tamanho_capa, height=self.tamanho_capa, fg_color="#1a1a1a", corner_radius=8)
-                capa_lbl.pack(pady=(10, 5), padx=10)
-
-                # 👇 A MÁGICA DO DUPLO CLIQUE (WINDOWS STYLE) 👇
-                # Preparamos o gatilho exato que o botão "Jogar" usa
-                gatilho_duplo_clique = lambda event, n=nome_exibicao, a=arquivos_jogo: self.selecionar_disco(n, a)
-                
-                # Amarramos o duplo clique (Botão esquerdo do mouse) no fundo do Card e na Capa
-                card.bind("<Double-Button-1>", gatilho_duplo_clique)
-                capa_lbl.bind("<Double-Button-1>", gatilho_duplo_clique)
-                
-                # Transforma o cursor na "mãozinha" para dar feedback tátil Premium
-                capa_lbl.configure(cursor="hand2")
-                card.configure(cursor="hand2")
-
-                # 👇 PASSO 2: O SELO FLUTUANTE 👇
-                if is_novo:
-                    lbl_badge_novo = ctk.CTkLabel(
-                        card, 
-                        text="✨ NOVO",
-                        font=ctk.CTkFont(size=11, weight="bold"),
-                        fg_color="#FF4500", # Laranja estilo Steam
-                        text_color="white",
-                        corner_radius=6,
-                        width=54,
-                        height=22
-                    )
-                    # O comando .place() flutua a etiqueta no canto superior esquerdo ignorando o layout!
-                    lbl_badge_novo.place(x=15, y=15)
+                if i >= len(self._cards):
+                    self._cards.append(GameCard(self.app.frame_grid_games, self, ToolTip))
+                slot = self._cards[i]
+                slot.update(
+                    nome_exibicao, arquivos_jogo, db_info,
+                    self.tamanho_capa, largura_card, is_novo,
+                    nome_exibicao in favs, HAS_PIL,
+                )
+                slot.frame.grid(row=estado_render["row"], column=estado_render["col"], padx=10, pady=10, sticky="n")
+                capa_lbl = slot.capa
+                if self.tamanho_capa >= 120:
+                    self.ra_labels[nome_exibicao] = (slot.ra, nome_exibicao)
 
                 if HAS_PIL:
                     caminhos_img = []
@@ -2030,44 +2306,6 @@ class GameLibraryManager:
                     # Passamos o tamanho atual para a Thread cortar na medida exata
                     executor_imagens.submit(carregar_imagem_async, caminhos_img, capa_lbl, jogo_ref, nome_exibicao, self.tamanho_capa)
                 
-                nome_curto = nome_exibicao[:20] + "..." if len(nome_exibicao) > 20 else nome_exibicao
-                
-                lbl_titulo_card = ctk.CTkLabel(card, text=nome_curto, font=ctk.CTkFont(size=11, weight="bold"), text_color="white")
-                lbl_titulo_card.pack(pady=(0, 2))
-                
-                # 👇 DUPLO CLIQUE TAMBÉM NO TÍTULO 👇
-                lbl_titulo_card.bind("<Double-Button-1>", gatilho_duplo_clique)
-                lbl_titulo_card.configure(cursor="hand2")
-                
-                if len(nome_exibicao) > 20: ToolTip(lbl_titulo_card, nome_exibicao)
-
-                # Adaptação para telas pequenas/zoom grande (ocultar botões se ficar apertado)
-                if self.tamanho_capa < 120:
-                    pass # Oculta os labels de pontuação para economizar espaço
-                else:
-                    lbl_ra = ctk.CTkLabel(card, text="🏆 Buscando...", font=ctk.CTkFont(size=10), text_color="#FFD700")
-                    lbl_ra.pack(pady=(0, 2))
-                    self.ra_labels[nome_exibicao] = (lbl_ra, nome_exibicao)
-
-                # 👇 O BLOCO DE BOTÕES RESTAURADO AQUI!
-                btn_frame = ctk.CTkFrame(card, fg_color="transparent")
-                btn_frame.pack(pady=(2, 10))
-                
-                # 1. Botão Estrela (Favoritos)
-                cor_fav = "#FFD700" if nome_exibicao in favs else "gray"
-                btn_fav = ctk.CTkButton(btn_frame, text="⭐", width=28, height=26, fg_color="transparent", border_width=1, text_color=cor_fav, hover_color="#444")
-                btn_fav.configure(command=lambda n=nome_exibicao, btn=btn_fav: self.toggle_favorito(n, btn))
-                btn_fav.pack(side="left", padx=(0, 2))
-
-                # 2. Botão Jogar
-                btn_play = ctk.CTkButton(btn_frame, text="▶️ Jogar", width=70, height=26, command=lambda b=nome_exibicao, a=arquivos_jogo: self.selecionar_disco(b, a))
-                btn_play.pack(side="left", padx=2)
-                
-                # 3. Botão Info (Detalhes do Jogo & Trapaças!)
-          # 3. Botão Info (Detalhes do Jogo & Trapaças!)
-                btn_info = ctk.CTkButton(btn_frame, text="ℹ️", width=28, height=26, fg_color="transparent", border_width=1, text_color="white", hover_color="#444", command=lambda n=nome_exibicao, db=db_info: self.mostrar_info_jogo(n, db))
-                btn_info.pack(side="left", padx=(2, 0))
-
                 estado_render["col"] += 1
                 if estado_render["col"] >= max_cols:
                     estado_render["col"] = 0
@@ -2081,38 +2319,52 @@ class GameLibraryManager:
                 # ==========================================
                 # 3. RENDERIZAÇÃO DA BARRA DE PAGINAÇÃO
                 # ==========================================
-                frame_pag = ctk.CTkFrame(self.app.frame_grid_games, fg_color="transparent")
-                frame_pag.grid(row=estado_render["row"] + 1, column=0, columnspan=max_cols, pady=20)
+                if self._paginacao is None:
+                    self._paginacao = ctk.CTkFrame(self.app.frame_grid_games, fg_color="transparent")
+                    self._btn_pagina_anterior = ctk.CTkButton(self._paginacao, text="⏪ Anterior", width=100, command=lambda: self.mudar_pagina(-1))
+                    self._btn_pagina_anterior.pack(side="left", padx=10)
+                    self._lbl_pagina = ctk.CTkLabel(self._paginacao, text="", font=ctk.CTkFont(weight="bold"))
+                    self._lbl_pagina.pack(side="left", padx=20)
+                    self._btn_pagina_proxima = ctk.CTkButton(self._paginacao, text="Próxima ⏩", width=100, command=lambda: self.mudar_pagina(1))
+                    self._btn_pagina_proxima.pack(side="left", padx=10)
+                self._paginacao.grid(row=estado_render["row"] + 1, column=0, columnspan=max_cols, pady=20)
+                self._btn_pagina_anterior.configure(state="normal" if self.pagina_atual > 0 else "disabled")
+                self._lbl_pagina.configure(text=f"Página {self.pagina_atual + 1} de {total_paginas}")
+                self._btn_pagina_proxima.configure(state="normal" if self.pagina_atual < total_paginas - 1 else "disabled")
 
-                btn_prev = ctk.CTkButton(frame_pag, text="⏪ Anterior", width=100, state="normal" if self.pagina_atual > 0 else "disabled", command=lambda: self.mudar_pagina(-1))
-                btn_prev.pack(side="left", padx=10)
+                if self.ra_labels:
+                    self.sincronizar_retroachievements(usuario, api_key, is_hardcore, install_path)
 
-                lbl_pag = ctk.CTkLabel(frame_pag, text=f"Página {self.pagina_atual + 1} de {total_paginas}", font=ctk.CTkFont(weight="bold"))
-                lbl_pag.pack(side="left", padx=20)
+        def aplicar_capa(lbl_widget, imagem):
+            if geracao != self._geracao_grade:
+                return
+            if not lbl_widget.winfo_exists():
+                return
 
-                btn_next = ctk.CTkButton(frame_pag, text="Próxima ⏩", width=100, state="normal" if self.pagina_atual < total_paginas - 1 else "disabled", command=lambda: self.mudar_pagina(1))
-                btn_next.pack(side="left", padx=10)
+            if imagem is not None:
+                ctk_img = ctk.CTkImage(
+                    light_image=imagem, dark_image=imagem,
+                    size=(imagem.width, imagem.height),
+                )
+                lbl_widget.configure(image=ctk_img, text="")
+            else:
+                lbl_widget.configure(
+                    text="🎮",
+                    font=ctk.CTkFont(size=40),
+                )
 
-                if self.ra_labels and not filtro:
-                    threading.Thread(target=self.sincronizar_retroachievements, args=(usuario, api_key, is_hardcore, install_path), daemon=True).start()
-
-        # Precisamos atualizar a função carregar_imagem_async para aceitar o tamanho!
-        # Precisamos atualizar a função carregar_imagem_async para aceitar o tamanho!
-        # Precisamos atualizar a função carregar_imagem_async para aceitar o tamanho!
         def carregar_imagem_async(caminhos_teste, lbl_widget, ref_jogo, xml_nome, tamanho):
-            ctk_img = None
+            if geracao != self._geracao_grade:
+                return
+
+            imagem = None
             for p in caminhos_teste:
                 if os.path.exists(p):
                     try:
-                        img = Image.open(p).resize((tamanho, tamanho), Image.Resampling.LANCZOS)
-                        ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(tamanho, tamanho))
+                        imagem = self._cache_imagens.get(p, (tamanho, tamanho))
                         break
                     except: pass
-            if ctk_img:
-                self.app.after(0, lambda: lbl_widget.configure(image=ctk_img, text="") if lbl_widget.winfo_exists() else None)
-            else:
-                # 👇 A CURA DA AMPULHETA: Bota um controlezinho genérico se falhar em achar a capa!
-                self.app.after(0, lambda: lbl_widget.configure(text="🎮", font=ctk.CTkFont(size=40)) if lbl_widget.winfo_exists() else None)
+            self.app.after(0, aplicar_capa, lbl_widget, imagem)
 
         renderizar_lote()
 

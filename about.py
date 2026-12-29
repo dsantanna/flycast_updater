@@ -12,7 +12,7 @@ def mostrar_janela_sobre(parent, version, repo_url, tradutor):
     lbl_title = ctk.CTkLabel(win_sobre, text=f"🌀 Flycast Updater - v{version}", font=ctk.CTkFont(size=24, weight="bold"), text_color="#1E90FF")
     lbl_title.pack(pady=(20, 5))
 
-    lbl_sub = ctk.CTkLabel(win_sobre, text="Desenvolvido por DaniboySan & Geminix", text_color="gray", font=ctk.CTkFont(size=14))
+    lbl_sub = ctk.CTkLabel(win_sobre, text="Desenvolvido por DaniboySan, Geminix & Link-GPT", text_color="gray", font=ctk.CTkFont(size=14))
     lbl_sub.pack(pady=(0, 15))
 
     # Sistema de Abas interno para organizar os textos longos

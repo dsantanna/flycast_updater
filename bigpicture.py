@@ -214,7 +214,7 @@ class ModoBigPicture(ctk.CTkToplevel):
         ra_db = {}
         if os.path.exists(db_ra_path):
             try:
-                with open(db_ra_path, "r", encoding="utf-8") as f: ra_db = json.load(f)
+                ra_db = self.game_manager.ler_json(db_ra_path, {})
             except: pass
             
         per_game_db = ra_db.setdefault("_PerGameVideo_", {})
@@ -395,7 +395,7 @@ class ModoBigPicture(ctk.CTkToplevel):
 
         if os.path.exists(ralocal_path):
             try:
-                with open(ralocal_path, "r", encoding="utf-8") as f: ra_data = json.load(f)
+                ra_data = self.game_manager.ler_json(ralocal_path, {})
                 user_data = ra_data.get(self.app.entry_ra_user.get(), {})
                 arquivos = self.game_manager.jogos_agrupados_cache.get(nome_jogo, [rom_path])
                 game_ra = self.game_manager.buscar_dados_ra(user_db=user_data, nome_jogo=nome_jogo, arquivos=arquivos)
@@ -535,7 +535,7 @@ class ModoBigPicture(ctk.CTkToplevel):
         self.lbl_nome.configure(text=nome_jogo)
         self.lbl_ra.configure(text=self.extrair_dados_ra(nome_jogo, rom_path))
         
-        meta = dc_gamesdb.buscar_metadados(nome_jogo, rom_path, self.app.entry_path.get(), self.app.lang)
+        meta = dc_gamesdb.buscar_metadados(nome_jogo, rom_path, self.app.entry_path.get(), self.app.lang, traduzir_sinopse=False)
         
         self.lbl_meta_score.configure(text=dc_gamesdb.gerar_estrelas(meta["score"]) if meta["score"] else "")
         self.lbl_meta_manuf.configure(text=f"🏢 {meta['manufacturer']}" if meta["manufacturer"] else "")
@@ -547,20 +547,17 @@ class ModoBigPicture(ctk.CTkToplevel):
             db_path = os.path.join(self.app.entry_path.get(), "data", "metadata.json")
             if os.path.exists(db_path):
                 try:
-                    with open(db_path, "r", encoding="utf-8") as f:
-                        scraper_db = json.load(f)
-                        rom_basename = os.path.splitext(os.path.basename(rom_path))[0]
-                        if rom_basename in scraper_db:
-                            sinopse_texto = scraper_db[rom_basename].get("sinopse", sinopse_texto)
-                            idioma_alvo = getattr(self.app, 'lang', 'pt')[:2]
-                            if idioma_alvo != 'en' and sinopse_texto:
-                                sinopse_texto = dc_gamesdb.traduzir_texto(sinopse_texto, idioma_alvo)
+                    scraper_db = self.game_manager.ler_json(db_path, {})
+                    rom_basename = os.path.splitext(os.path.basename(rom_path))[0]
+                    if rom_basename in scraper_db:
+                        sinopse_texto = scraper_db[rom_basename].get("sinopse", sinopse_texto)
                 except: pass
                 
         self.textbox_desc.configure(state="normal")
         self.textbox_desc.delete("1.0", "end")
         self.textbox_desc.insert("1.0", sinopse_texto)
         self.textbox_desc.configure(state="disabled")
+        self.game_manager.solicitar_sinopse(self, self.textbox_desc, sinopse_texto, getattr(self.app, "lang", "pt"))
         
         capa_path = self.rastrear_capa(nome_jogo, rom_path)
         
@@ -658,6 +655,7 @@ class ModoBigPicture(ctk.CTkToplevel):
         self.game_manager.selecionar_disco(nome_jogo, arquivos, from_bp=True)
 
     def sair(self):
+        self.game_manager._sinopses.cancel(self)
         self.leitura_controle_ativa = False 
         self.radio.stop()
         if hasattr(self, 'video_manager'):
