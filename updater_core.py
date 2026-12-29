@@ -7,7 +7,7 @@ import urllib.request
 import threading
 import tkinter.messagebox as mb
 
-VERSION = "6.5"
+VERSION = "6.5.2"
 REPO_UPDATER = "dsantanna/flycast_updater"
 
 # ==========================================
